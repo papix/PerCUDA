@@ -545,6 +545,16 @@ engine (`engine => 'gpu'` croaks with the reason). The object API of
 CUDA::DriverAPI (`CUDA::DriverAPI->device`) is required; older versions
 are reported as such. [PDL](https://metacpan.org/pod/PDL) is optional.
 
+# VERSIONING
+
+Versions follow [Semantic Versioning](https://semver.org/), written as
+dotted versions (`v0.0.1`). Before `v1.0.0` the interface may still
+change: a release that breaks compatibility raises the minor version
+(`v0.1.0`), other releases the patch version. From `v1.0.0` on, only the
+major version marks incompatible changes. Changes in the results of the perl
+engine that make it agree with the GPU, as the engines are meant to, are
+fixes. `Changes` marks every incompatible change with `Incompatible:`.
+
 # SEE ALSO
 
 [CUDA::DriverAPI](https://metacpan.org/pod/CUDA%3A%3ADriverAPI), [https://github.com/papix/CUDA-DriverAPI](https://github.com/papix/CUDA-DriverAPI),

@@ -18,6 +18,10 @@ Setup, commands, layout and style are in `CONTRIBUTING.md`; read it first.
   no `dim` option). `run` returns the arrays named by `returns` (formerly
   `retval`). Removed options are reported through
   `PerCUDA::Data::removed_option` at every entry point.
+- Versions are dotted Semantic Versioning, `v0.0.1` first (the maintainer's
+  decision; see VERSIONING in `lib/PerCUDA.pm`). Never write a decimal
+  version such as `0.02`: version.pm reads it as `v0.20.0`. Release with
+  `minil prepare vX.Y.Z`, then `minil release --skip-prepare`.
 - English only (the maintainer's decision): code, docs, commit messages, pull
   requests and issues. `author/lint.sh` flags Japanese text in files.
 - No experimental Perl features (the maintainer's decision); stable `use v5.40`

@@ -12,7 +12,7 @@ use PerCUDA::CodeGen::Perl;
 use PerCUDA::Engine::Perl;
 use PerCUDA::Engine::GPU;
 
-our $VERSION = "0.01";
+our $VERSION = "v0.0.1";
 
 # Errors raised inside the engines point at the caller of run, not at PerCUDA.
 our @CARP_NOT = qw(PerCUDA::Engine PerCUDA::Kernel PerCUDA::Context);
@@ -1038,6 +1038,16 @@ Perl 5.40 or later. The GPU engine needs L<CUDA::DriverAPI> with NVRTC (CUDA
 engine (C<< engine => 'gpu' >> croaks with the reason). The object API of
 CUDA::DriverAPI (C<< CUDA::DriverAPI->device >>) is required; older versions
 are reported as such. L<PDL> is optional.
+
+=head1 VERSIONING
+
+Versions follow L<Semantic Versioning|https://semver.org/>, written as
+dotted versions (C<v0.0.1>). Before C<v1.0.0> the interface may still
+change: a release that breaks compatibility raises the minor version
+(C<v0.1.0>), other releases the patch version. From C<v1.0.0> on, only the
+major version marks incompatible changes. Changes in the results of the perl
+engine that make it agree with the GPU, as the engines are meant to, are
+fixes. F<Changes> marks every incompatible change with C<Incompatible:>.
 
 =head1 SEE ALSO
 
