@@ -35,13 +35,13 @@ for my $engine ($gpu ? qw(gpu perl) : qw(perl)) {
         for my $mode (qw(fast compat exact)) {
             my $n = $engine eq 'gpu' ? $size : $perl_size;
             my $r = PerCUDA->new(
-                engine    => $engine,
-                mode      => $mode,
-                precision => $precision,
-                perl_jobs => 'max',
-                argument  => [ in => $type, out => $type ],
-                returns   => ['out'],
-                source    => $KERNEL,
+                engine         => $engine,
+                mode           => $mode,
+                precision      => $precision,
+                perl_processes => 'max',
+                argument       => [ in => $type, out => $type ],
+                returns        => ['out'],
+                source         => $KERNEL,
             );
             my $in  = $r->array([ map { $_ / $n * 10 } 1 .. $n ], type => $type);
             my $out = $r->array(type => $type, dims => [$n]);

@@ -84,7 +84,7 @@ Revision history for Perl extension PerCUDA
     - Add $runner->array (PerCUDA::Array): arrays kept with the engine
       between runs, without transfers
     - Add author/bench-life.pl (Game of Life: perl, nested, ndarray, device)
-    - Add perl_jobs to run the perl engine in several processes
+    - Add perl_processes to run the perl engine in several processes
     - Skip uploading outputs the kernel overwrites entirely, and upload an
       array passed for two read-only arguments once
     - Accept PDL ndarrays for array arguments (copied without conversion on

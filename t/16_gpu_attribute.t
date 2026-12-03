@@ -353,7 +353,7 @@ subtest 'attribute' => sub {
     like dies { PerCUDA::Kernel::parse_attribute('f, { color => 1 }') }, qr/unknown :GPU option/, 'bad option';
     like dies { PerCUDA::Kernel::parse_attribute('f, check => 1') }, qr/one hash after the types/,
         'options not in a hash';
-    like dies { PerCUDA::Kernel::parse_attribute('f, { check => 1 }, { perl_jobs => 1 }') },
+    like dies { PerCUDA::Kernel::parse_attribute('f, { check => 1 }, { perl_processes => 1 }') },
         qr/one hash after the types/,
         'two hashes';
 

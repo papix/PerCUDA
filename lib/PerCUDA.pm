@@ -91,10 +91,10 @@ sub new ($class, %args) {
     Carp::croak("PerCUDA: precision must be 'single' or 'double'") unless $precision =~ /\A(?:single|double)\z/;
     my $mode = $args{mode} // 'compat';
     Carp::croak("PerCUDA: mode must be 'fast', 'compat' or 'exact'") unless $mode =~ /\A(?:fast|compat|exact)\z/;
-    my $perl_jobs = $args{perl_jobs} // 1;
-    Carp::croak("PerCUDA: perl_jobs must be a positive integer or 'max'")
-        unless $perl_jobs =~ /\A(?:[1-9][0-9]*|max)\z/;
-    $perl_jobs = _cpu_count() if $perl_jobs eq 'max';
+    my $perl_processes = $args{perl_processes} // 1;
+    Carp::croak("PerCUDA: perl_processes must be a positive integer or 'max'")
+        unless $perl_processes =~ /\A(?:[1-9][0-9]*|max)\z/;
+    $perl_processes = _cpu_count() if $perl_processes eq 'max';
 
     my $ast       = PerCUDA::Parser->new(source => $source)->parse;
     my $constants = $args{constant} // {};
@@ -219,7 +219,7 @@ sub new ($class, %args) {
         precision => $precision,
         cache_dir => $args{cache_dir},
         )
-        : PerCUDA::Engine::Perl->new(%common, mode => $mode, jobs => $perl_jobs);
+        : PerCUDA::Engine::Perl->new(%common, mode => $mode, processes => $perl_processes);
     return $self;
 }
 
@@ -575,7 +575,7 @@ and 2.7 times in double precision for a kernel made of little else).
 
 =back
 
-=item C<perl_jobs>: number of processes for the perl engine, or C<max> for
+=item C<perl_processes>: number of processes for the perl engine, or C<max> for
 one per CPU (default 1). The rows of the grid (the first value of
 C<thread_index()>) are dealt out to forked processes, which send back their
 rows of the arrays in C<returns>; results are the same as with one process. Only
@@ -805,7 +805,7 @@ them, in order, in the C<:GPU> attribute:
 
 The C<:GPU> attribute takes the types, if any, then a hash of the options of
 C<new>, written as for C<new> (C<argument>, C<size>, C<returns>,
-C<constant>, C<precision>, C<mode>, C<engine>, C<check>, C<perl_jobs>,
+C<constant>, C<precision>, C<mode>, C<engine>, C<check>, C<perl_processes>,
 C<cache_dir> and C<device>), like a function signature followed by keyword
 arguments in Numba's C<@cuda.jit>:
 
@@ -993,14 +993,14 @@ On a GeForce RTX 4070 SUPER with a Core i7-14700F, a 1024 x 1024 single
 precision matrix multiplication (C<eg/benchmark.pl>) takes per C<run> on the
 GPU about 20 ms with nested arrays (13 ms when the output array is reused),
 most of it converting the Perl arrays, and 2.2 ms with ndarrays, close to
-hand-written CUDA. The perl engine takes 17 s with C<< perl_jobs => 'max' >>
+hand-written CUDA. The perl engine takes 17 s with C<< perl_processes => 'max' >>
 (11 s with C<< mode => 'fast' >>).
 
 Repeated runs on the same data gain the most from device arrays. For
 Conway's Game of Life on a 1024 x 1024 board (C<author/bench-life.pl>), a
 step takes 7.5 ms with nested arrays, 0.95 ms with ndarrays and 0.08 ms with
 device arrays (C<< $runner->array >>); the perl engine takes 325 ms with
-C<< perl_jobs => 'max' >>.
+C<< perl_processes => 'max' >>.
 
 The GPU engine skips work it can prove unnecessary: an output that every
 thread overwrites (C<< $out->[$i][$j] = ... >> with C<thread_index()>'s

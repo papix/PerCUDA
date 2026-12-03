@@ -89,8 +89,8 @@ subtest 'mixed with nested arrays, and written device arrays outside returns' =>
     }
 };
 
-subtest 'perl_jobs with device arrays' => sub {
-    my $r    = life('perl', perl_jobs => 3);
+subtest 'perl_processes with device arrays' => sub {
+    my $r    = life('perl', perl_processes => 3);
     my $cur  = $r->array($glider, type => 'i');
     my $next = $r->array(type => 'i', dims => [ 6, 8 ]);
     for (1 .. 12) { $r->run($cur, $next); ($cur, $next) = ($next, $cur) }

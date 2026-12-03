@@ -1,6 +1,6 @@
 # Benchmarks Conway's Game of Life, where each step reads the previous board.
 #
-#   perl author/bench-life.pl [--size 1024] [--steps 100] [--perl-jobs max] [MODE ...]
+#   perl author/bench-life.pl [--size 1024] [--steps 100] [--perl-processes max] [MODE ...]
 #
 # Modes (default: all available):
 #   perl     perl engine, nested arrays
@@ -23,10 +23,10 @@ BEGIN {
 }
 
 GetOptions(
-    'size=i'      => \(my $size      = 1024),
-    'steps=i'     => \(my $steps     = 100),
-    'perl-jobs=s' => \(my $perl_jobs = 'max'),
-) or die "usage: $0 [--size N] [--steps N] [--perl-jobs N|max] [MODE ...]\n";
+    'size=i'           => \(my $size           = 1024),
+    'steps=i'          => \(my $steps          = 100),
+    'perl-processes=s' => \(my $perl_processes = 'max'),
+) or die "usage: $0 [--size N] [--steps N] [--perl-processes N|max] [MODE ...]\n";
 
 my $KERNEL = <<'KERNEL';
 my ($x, $y)           = thread_index();
@@ -43,12 +43,12 @@ KERNEL
 
 sub runner ($engine) {
     return PerCUDA->new(
-        engine    => $engine,
-        perl_jobs => $perl_jobs,
-        size      => 'cur',
-        argument  => [ cur => 'int', next => 'int' ],
-        returns   => ['next'],
-        source    => $KERNEL,
+        engine         => $engine,
+        perl_processes => $perl_processes,
+        size           => 'cur',
+        argument       => [ cur => 'int', next => 'int' ],
+        returns        => ['next'],
+        source         => $KERNEL,
     );
 }
 
