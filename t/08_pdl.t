@@ -94,6 +94,22 @@ subtest 'device arrays from and to ndarrays' => sub {
     }
 };
 
+subtest 'set a device array from an ndarray' => sub {
+    for my $engine (ndarray_engines()) {
+        my $a = PerCUDA->context(engine => $engine)->array(type => 'f', dims => [ 2, 3 ]);
+        is $a->set(sequence(float, 3, 2))->get, [ [ 0, 1, 2 ], [ 3, 4, 5 ] ], "$engine: an ndarray of the type";
+        is $a->set(sequence(double, 3, 2) + 0.1)->get, [
+            map {
+                [ map { unpack 'f', pack 'f', $_ + 0.1 } @$_ ]
+            } [ 0, 1, 2 ],
+            [ 3, 4, 5 ]
+            ],
+            "$engine: an ndarray of another type is converted";
+        like dies { $a->set(sequence(float, 2, 3)) }, qr/set needs an array of dims \[2 3\], not \[3 2\]/,
+            "$engine: the dims are checked (outermost first)";
+    }
+};
+
 subtest 'size argument as an ndarray' => sub {
     for my $engine (ndarray_engines()) {
         my $r = PerCUDA->new(

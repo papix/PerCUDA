@@ -42,6 +42,15 @@ for my $engine (both_engines()) {
         is $int->fill(2.7)->get,                              [ [ 2,  2, 2 ], [ 2, 2, 2 ] ], 'int fill truncates';
         is $int->set([ [ 1.9, -1.9, 0 ], [ 7, 8, 9 ] ])->get, [ [ 1, -1, 0 ], [ 7, 8, 9 ] ], 'int set truncates';
 
+        # out of the 32-bit range, as the GPU stores ints: the low 32 bits,
+        # nan and -inf as 0, inf as -1
+        my $inf = 9**9**9;
+        is $int->set([ [ 1e10, -1e10, 2147483648 ], [ $inf, -$inf, $NAN ] ])->get,
+            [ [ 1410065408, -1410065408, -2147483648 ], [ -1, 0, 0 ] ], 'int set wraps at 32 bits';
+        is [ map { $int->fill($_)->get->[0][0] } 1e10, 1e19, $inf, -$inf, $NAN ], [ 1410065408, -1981284352, -1, 0, 0 ],
+            'int fill wraps at 32 bits';
+        is $pc->array([ 1e10, 3 ], type => 'int')->get, [ 1410065408, 3 ], 'array() wraps ints at 32 bits';
+
         # runs see contents set in place
         my $r = $pc->kernel(source => \&scale);
         my $u = $pc->array(type => 'float', dims => [ 2, 2 ])->fill(1);
@@ -132,9 +141,9 @@ subtest 'why there is no GPU' => sub {
         qr/no usable GPU \(device 0\): this CUDA::DriverAPI \(0\.01\) is older than its object API; update it at -e line/,
         'engine => gpu says why';
 
-    skip_all 'no GPU' unless gpu_available();
     like dies { PerCUDA->context(engine => 'gpu', device => 999) },
-        qr/no usable GPU \(device 999\): .*CUDA_ERROR_INVALID_DEVICE.* at \Q${\__FILE__}/, 'an invalid device says why';
+        qr/no usable GPU \(device 999\): .*CUDA_ERROR_INVALID_DEVICE.* at \Q${\__FILE__}/, 'an invalid device says why'
+        if gpu_available();
 };
 
 done_testing;

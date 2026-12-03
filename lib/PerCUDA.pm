@@ -706,8 +706,9 @@ C<< { ordinal => 0, name => 'NVIDIA GeForce RTX 4070 SUPER', compute_capability 
 
 =item C<< PerCUDA->devices >>
 
-Every CUDA device, described as by C<device>, e.g. to choose the C<device>
-option; empty without CUDA::DriverAPI or a GPU.
+Every usable CUDA device, described as by C<device>, e.g. to choose the
+C<device> option; empty without CUDA::DriverAPI or a GPU. Listing opens the
+CUDA context of every device (kept for later runners).
 
 =item C<< $runner->synchronize >>
 

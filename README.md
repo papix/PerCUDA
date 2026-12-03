@@ -244,8 +244,9 @@ Framework for Perl" (Fukumoto and Ishiura, IEICE Technical Report, 2014) and
 
 - `PerCUDA->devices`
 
-    Every CUDA device, described as by `device`, e.g. to choose the `device`
-    option; empty without CUDA::DriverAPI or a GPU.
+    Every usable CUDA device, described as by `device`, e.g. to choose the
+    `device` option; empty without CUDA::DriverAPI or a GPU. Listing opens the
+    CUDA context of every device (kept for later runners).
 
 - `$runner->synchronize`
 

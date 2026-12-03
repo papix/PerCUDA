@@ -5,7 +5,7 @@ use Carp         ();
 use Scalar::Util qw(blessed refaddr);
 use PerCUDA::Array;
 use PerCUDA::CodeGen::CUDA;
-use PerCUDA::Data qw(ndarray_has_type);
+use PerCUDA::Data qw(int32 ndarray_has_type);
 use PerCUDA::Compiler;
 use PerCUDA::Reduce;
 
@@ -85,11 +85,12 @@ sub device_info ($class, $context) {
     };
 }
 
-# Every CUDA device, as device_info; none without CUDA::DriverAPI or a driver.
+# Every usable CUDA device, as device_info; none without CUDA::DriverAPI or a
+# driver. Listing opens (and keeps) the context of every device.
 sub devices ($class) {
     my $count = eval { require CUDA::DriverAPI; CUDA::DriverAPI->can('device') && CUDA::DriverAPI->device_count }
         || 0;
-    return map { $class->device_info($class->context($_)) } 0 .. $count - 1;
+    return map { $class->device_info($_) } grep { defined } map { $class->context_available($_) } 0 .. $count - 1;
 }
 
 sub device ($self) { return $self->device_info($self->{context}) }
@@ -188,7 +189,7 @@ sub array_fill ($self, $array, $value) {
     $n *= $_ for @{ $array->{dims} };
     return unless $n;
     my $buffer = $array->{buffer};
-    return $buffer->fill($array->{type} eq 'i' ? int $value : $value, type => $TYPE{ $array->{type} })
+    return $buffer->fill($array->{type} eq 'i' ? int32($value) : $value, type => $TYPE{ $array->{type} })
         if $array->{type} ne 'd';
 
     # The driver fills at most 4-byte patterns: write one double, then
