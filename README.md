@@ -121,7 +121,9 @@ Framework for Perl" (Fukumoto and Ishiura, IEICE Technical Report, 2014) and
         a few ulp. Kernels using them run slower on the GPU (about 1.4 times in single
         and 2.7 times in double precision for a kernel made of little else).
     - `perl_processes`: number of processes for the perl engine, or `max` for
-    one per CPU (default 1). The rows of the grid (the first value of
+    one per CPU the process may use (default 1); on Linux, `max` follows the
+    CPUs the process may run on (as set by `taskset`) and a container's CPU
+    limit. The rows of the grid (the first value of
     `thread_index()`) are dealt out to forked processes, which send back their
     rows of the arrays in `returns`; results are the same as with one process. Only
     kernels whose stores all use that value, unchanged, as the first index are
@@ -505,7 +507,7 @@ hand-written CUDA. The perl engine takes 17 s with `perl_processes => 'max'`
 Repeated runs on the same data gain the most from device arrays. For
 Conway's Game of Life on a 1024 x 1024 board (`author/bench-life.pl`), a
 step takes 7.5 ms with nested arrays, 0.95 ms with ndarrays and 0.08 ms with
-device arrays (`$runner->array`); the perl engine takes 325 ms with
+device arrays (`$runner->array`); the perl engine takes 250 ms with
 `perl_processes => 'max'`.
 
 The GPU engine skips work it can prove unnecessary: an output that every

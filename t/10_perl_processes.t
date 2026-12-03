@@ -1,5 +1,7 @@
 use v5.40;
 use Test2::V0;
+use File::Path ();
+use File::Temp ();
 use PerCUDA;
 
 my sub runner ($source, %args) {
@@ -35,6 +37,85 @@ is scalar runner($other_rows, perl_processes => 4)->run($in, []), runner($other_
 my $out = [ map { [ (5) x 9 ] } 0 .. 12 ];
 runner('my ($x, $y) = thread_index(); $out->[$x][$y] = 1 if $y == 0;', perl_processes => 3)->run($in, $out);
 is [ map { "@$_" } @$out ], [ ("1 5 5 5 5 5 5 5 5") x 13 ], 'unwritten elements keep their values';
+
+# Rows come back packed for int arrays and float arrays (except in fast
+# mode), and through Storable otherwise; rank 1 and 3 outputs too.
+for my $case (
+    [ 'int, rank 1',   [ out => 'i' ], 'my $x = thread_index(); $out->[$x] = $x * 3 - 7;' ],
+    [ 'float, rank 3', [ out => 'f' ], 'my ($x, $y, $z) = thread_index(); $out->[$x][$y][$z] = $x / 3 + $y - $z;' ],
+    [ 'double',        [ out => 'd' ], 'my ($x, $y) = thread_index(); $out->[$x][$y] = $x / 7 + $y;' ],
+    [ 'float in fast mode',   [ out => 'f' ], 'my ($x, $y) = thread_index(); $out->[$x][$y] = $x / 7 + $y;', 'fast' ],
+    [ 'conditional int rows', [ out => 'i' ], 'my ($x, $y) = thread_index(); $out->[$x][$y] = $x if $y % 2;' ],
+    )
+{
+    my ($name, $argument, $source, $mode) = @$case;
+    my sub run_with ($processes) {
+        my $out = $source =~ /\$z/
+            ? [
+            map {
+                [ map { [ (5) x 3 ] } 1 .. 4 ]
+            } 1 .. 9
+            ]
+            : $source =~ /\$y/ ? [ map { [ (5) x 6 ] } 1 .. 9 ]
+            :                    [ (5) x 9 ];
+        return PerCUDA->new(
+            engine         => 'perl',
+            argument       => $argument,
+            returns        => ['out'],
+            source         => $source,
+            perl_processes => $processes,
+            mode           => $mode // 'compat',
+        )->run($out);
+    }
+    is scalar run_with(4), run_with(1), "$name: same result in 4 processes";
+}
+
+# An output every thread overwrites is not converted: its old contents do
+# not matter.
+is
+    scalar runner('my ($x, $y) = thread_index(); $out->[$x][$y] = $in->[$x][$y] / 2;')
+    ->run($in, [ map { [ ('junk', undef, 1e300) x 3 ] } 0 .. 12 ]), [
+    map {
+        [ map { $_ / 2 } @$_ ]
+    } @$in
+    ],
+    'an overwritten output ignores what it held';
+
+subtest 'number of CPUs' => sub {
+    my sub cpus (%files) {
+        my $root = File::Temp->newdir;
+        for my $path (keys %files) {
+            my $dir = "$root$path" =~ s{/[^/]*\z}{}r;
+            File::Path::make_path($dir);
+            open my $fh, '>', "$root$path" or die $!;
+            print {$fh} $files{$path};
+            close $fh;
+        }
+        return PerCUDA::_cpu_count("$root");
+    }
+    my $cpuinfo = join '', map { "processor\t: $_\n" } 0 .. 5;
+    is cpus(), '1', 'nothing known: 1';
+    is cpus('/proc/cpuinfo' => $cpuinfo), 6, 'every CPU';
+    is cpus('/proc/cpuinfo' => $cpuinfo, '/proc/self/status' => "Name:\tperl\nCpus_allowed_list:\t0-3,8,10-11\n"), 7,
+        'the CPUs the process may run on';
+    my %v2 = (
+        '/proc/cpuinfo'              => $cpuinfo,
+        '/proc/self/cgroup'          => "0::/a/b\n",
+        '/sys/fs/cgroup/a/b/cpu.max' => "max 100000\n",
+        '/sys/fs/cgroup/a/cpu.max'   => "250000 100000\n",
+    );
+    is cpus(%v2),                                                   3, 'cgroup v2 quota of an ancestor, rounded up';
+    is cpus(%v2, '/sys/fs/cgroup/a/b/cpu.max' => "50000 100000\n"), 1, 'at least 1';
+    is cpus(
+        '/proc/cpuinfo'                                         => $cpuinfo,
+        '/proc/self/cgroup'                                     => "5:memory:/x\n4:cpu,cpuacct:/docker/x\n",
+        '/sys/fs/cgroup/cpu,cpuacct/docker/x/cpu.cfs_quota_us'  => "-1\n",
+        '/sys/fs/cgroup/cpu,cpuacct/docker/x/cpu.cfs_period_us' => "100000\n",
+        '/sys/fs/cgroup/cpu/cpu.cfs_quota_us'                   => "200000\n",
+        '/sys/fs/cgroup/cpu/cpu.cfs_period_us'                  => "100000\n",
+        ),
+        2, 'cgroup v1 quota';
+};
 
 like dies { runner($kernel, perl_processes => 0) },      qr/perl_processes must be/, 'rejects 0';
 like dies { runner($kernel, perl_processes => 'many') }, qr/perl_processes must be/, 'rejects words';

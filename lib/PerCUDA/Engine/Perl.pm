@@ -2,6 +2,7 @@ package PerCUDA::Engine::Perl;
 use v5.40;
 use parent 'PerCUDA::Engine';
 use Carp         ();
+use Config       ();
 use POSIX        ();
 use Storable     ();
 use Scalar::Util qw(refaddr);
@@ -95,15 +96,19 @@ sub run ($self, @values) {
             next;
         }
 
+        # An array the kernel overwrites entirely needs no conversion, as on
+        # the GPU, which does not upload it.
+        my $overwritten = $arg->{covered} && "@$dims" eq "@{ $layout->{grid} }";
+
         # The generated code indexes nested arrays, so an ndarray is unpacked
         # into one (a copy). This is slow, but only on the perl engine.
-        my $value = $ndarray && !$empty ? $values[$i]->unpdl : $values[$i];
+        my $value = $ndarray && !$empty && !$overwritten ? $values[$i]->unpdl : $values[$i];
 
         # The GPU sees the values as converted to the declared type, and only
         # returned arrays are copied back to the caller.
         my $convert = $arg->{type} eq 'i' || ($arg->{type} eq 'f' && ($self->{mode} // 'compat') ne 'fast');
         my $converted =
-              $empty                        ? zeros($dims)
+              $empty || $overwritten        ? zeros($dims)
             : $convert                      ? convert_array($value, $arg->{rank}, $arg->{type})
             : $ndarray                      ? $value
             : $arg->{written} && !$returned ? copy_array($value, $arg->{rank})
@@ -149,44 +154,111 @@ sub _run_parallel ($self, $call, $layout, $results) {
     my %kept = map { $_ => 1 } @$results,
         grep { $layout->{arrays}{$_}{device} && $self->{args}[$_]{written} } keys %{ $layout->{arrays} };
     my %seen;
-    my $outputs = [ grep { !$seen{ refaddr $_ }++ } map { $call->[$_] } sort { $a <=> $b } keys %kept ];
+    my @outputs = map { [ $call->[$_], $self->_row_format($_), $self->{args}[$_]{rank} ] }
+        grep { !$seen{ refaddr $call->[$_] }++ } sort { $a <=> $b } keys %kept;
 
-    my @children;
-    for my $job (0 .. $jobs - 1) {
-        my @xs = grep { $_ % $jobs == $job } 0 .. $size_x - 1;
+    # One pipe per worker, all made before forking.
+    my @workers = map {
+        my $job = $_;
         pipe(my $reader, my $writer) or Carp::croak("PerCUDA: pipe failed: $!");
-        my $pid = fork // Carp::croak("PerCUDA: fork failed: $!");
-        if (!$pid) {
-            close $reader;
-            my $message = eval {
-                $self->{code}->(@$call, @{ $layout->{grid} }, \@xs);
-                Storable::freeze([ map { [ @{$_}[@xs] ] } @$outputs ]);
-            } // Storable::freeze(\"$@");
-            binmode $writer;
-            print {$writer} $message;
-            close $writer;
-            POSIX::_exit(0);    # skip END blocks and destructors of the parent's objects
-        }
-        close $writer;
-        push @children, [ $pid, $reader, \@xs ];
-    }
+        { xs => [ grep { $_ % $jobs == $job } 0 .. $size_x - 1 ], reader => $reader, writer => $writer };
+    } 0 .. $jobs - 1;
 
+    # Forking a large process is slow, so the workers fork each other as a
+    # tree: every process hands half of the workers it is responsible for to
+    # a child, which takes about log2(jobs) forks in a row instead of jobs.
+    my (@children, @mine);    # @mine: the workers this process runs (none in the parent)
+    my @todo = 0 .. $#workers;
+    while (@todo) {
+        my @half = splice @todo, 0, int((@todo + 1) / 2);
+        my $pid  = fork;
+        if (!defined $pid) {
+            Carp::croak("PerCUDA: fork failed: $!") unless @mine;
+            push @mine, @half;    # a worker runs what it could not hand over
+        }
+        elsif ($pid) {
+            push @children, $pid;
+        }
+        else {
+            @mine     = (shift @half);
+            @todo     = @half;
+            @children = ();
+        }
+    }
+    if (@mine) {
+        my %mine = map { $_ => 1 } @mine;
+        close $_->{reader} for @workers;
+        close $workers[$_]{writer} for grep { !$mine{$_} } 0 .. $#workers;
+        for my $worker (@workers[@mine]) {
+            my $xs      = $worker->{xs};
+            my $message = eval {
+                $self->{code}->(@$call, @{ $layout->{grid} }, $xs);
+                Storable::freeze([ map { _pack_rows(@$_, $xs) } @outputs ]);
+            } // Storable::freeze(\"$@");
+            binmode $worker->{writer};
+            print { $worker->{writer} } $message;
+            close $worker->{writer};
+        }
+        waitpid $_, 0 for @children;
+        POSIX::_exit(0);    # skip END blocks and destructors of the parent's objects
+    }
+    close $_->{writer} for @workers;
+
+    # Every worker is read before any is waited for: a process with a large
+    # memory takes a while to exit, and those exits overlap.
     my $error;
-    for my $child (@children) {
-        my ($pid, $reader, $xs) = @$child;
+    for my $worker (@workers) {
+        my $reader = $worker->{reader};
         binmode $reader;
         my $message = do { local $/; <$reader> };
         close $reader;
-        waitpid $pid, 0;
         my $rows = length $message ? Storable::thaw($message) : \"PerCUDA: a worker process exited unexpectedly";
         if (ref $rows eq 'SCALAR') {
             $error //= $$rows;
             next;
         }
-        @{ $outputs->[$_] }[@$xs] = @{ $rows->[$_] } for 0 .. $#$outputs;
+        for my $i (0 .. $#outputs) {
+            my ($array, $format, $rank) = @{ $outputs[$i] };
+            @{$array}[ @{ $worker->{xs} } ] = @{ _unpack_rows($rows->[$i], $format, $rank) };
+        }
     }
+    waitpid $_, 0 for @children;
     die $error if defined $error;
     return 1;
+}
+
+# Rows go back from the worker processes packed as 64-bit ints or doubles
+# (both exact), which is twice as fast as Storable, when the array can only
+# hold numbers: an int array, or a float array except with mode => 'fast'
+# (both are converted before the run). Other arrays, rows that are not
+# arrays and undefined elements go through Storable.
+my $INT_FORMAT = $Config::Config{ivsize} >= 8 ? 'q' : undef;
+
+sub _row_format ($self, $i) {
+    my $type = $self->{args}[$i]{type};
+    return $INT_FORMAT if $type eq 'i';
+    return 'd'         if $type eq 'f' && ($self->{mode} // 'compat') ne 'fast';
+    return undef;    ## no critic (ProhibitExplicitReturnUndef)
+}
+
+sub _pack_rows ($array, $format, $rank, $xs) {
+    my @rows = @{$array}[@$xs];
+    return \@rows unless $format && $rank <= 2;
+    if ($rank == 1) {
+        return _numbers(\@rows) ? \pack("$format*", @rows) : \@rows;
+    }
+    return \@rows if grep { ref($_) ne 'ARRAY' || !_numbers($_) } @rows;
+    return \join('', map { pack 'N/a*', pack "$format*", @$_ } @rows);
+}
+
+sub _numbers ($values) {
+    return !grep { !defined || ref($_) } @$values;
+}
+
+sub _unpack_rows ($rows, $format, $rank) {
+    return $rows if ref $rows eq 'ARRAY';
+    return [ unpack "$format*", $$rows ] if $rank == 1;
+    return [ map { [ unpack "$format*", $_ ] } unpack '(N/a*)*', $$rows ];
 }
 
 package PerCUDA::Runtime;

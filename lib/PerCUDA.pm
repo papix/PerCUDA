@@ -354,15 +354,79 @@ sub _used_as_scalar ($ast, $name) {
     return $used;
 }
 
-# Number of online CPUs (Linux /proc, BSD and macOS sysctl), or 1.
-sub _cpu_count () {
-    if (open my $fh, '<', '/proc/cpuinfo') {
-        my $count = grep { /^processor\s*:/ } <$fh>;
-        close $fh;
-        return $count if $count;
+# Number of CPUs this process may use, or 1: on Linux the CPUs it may run on
+# (taskset, cpusets), capped by a cgroup CPU quota (containers); elsewhere
+# every online CPU (BSD and macOS sysctl). $root prefixes the paths read, for
+# tests.
+sub _cpu_count ($root = '') {
+    my $count = _allowed_cpus("$root/proc/self/status") // _lines("$root/proc/cpuinfo", qr/^processor\s*:/);
+    if (!$count && $root eq '') {
+        my $sysctl = `sysctl -n hw.ncpu 2>/dev/null` // '';
+        $count = $1 if $sysctl =~ /\A([1-9][0-9]*)/;
     }
-    my $sysctl = `sysctl -n hw.ncpu 2>/dev/null` // '';
-    return $sysctl =~ /\A([1-9][0-9]*)/ ? $1 : 1;
+    $count ||= 1;
+    my $quota = _cgroup_quota($root);
+    return defined $quota && $quota < $count ? $quota : $count;
+}
+
+sub _read_file ($path) {
+    open my $fh, '<', $path or return undef;    ## no critic (ProhibitExplicitReturnUndef)
+    my $text = do { local $/; <$fh> };
+    close $fh;
+    return $text;
+}
+
+sub _lines ($path, $re) {
+    my $text = _read_file($path) // return 0;
+    return scalar grep { $_ =~ $re } split /\n/, $text;
+}
+
+# Cpus_allowed_list: 0-3,8,10-11
+sub _allowed_cpus ($path) {
+    my ($list) = (_read_file($path) // '') =~ /^Cpus_allowed_list:\s*(\S+)/m or return undef;    ## no critic (ProhibitExplicitReturnUndef)
+    my $count = 0;
+    for (split /,/, $list) {
+        my ($from, $to) = /\A(\d+)(?:-(\d+))?\z/ or return undef;    ## no critic (ProhibitExplicitReturnUndef)
+        $count += ($to // $from) - $from + 1;
+    }
+    return $count || undef;
+}
+
+# The tightest CPU quota (quota / period, rounded up) of the process's
+# cgroup and its ancestors: cpu.max in cgroup v2, cpu.cfs_quota_us and
+# cpu.cfs_period_us in cgroup v1. undef without a quota.
+sub _cgroup_quota ($root) {
+    my @limits;
+    for my $line (split /\n/, _read_file("$root/proc/self/cgroup") // '') {
+        my ($controllers, $path) = $line =~ /\A\d+:([^:]*):(.*)\z/ or next;
+        my @ancestors = _ancestors($path);
+        if ($controllers eq '') {    # v2
+            push @limits, map { _read_file("$root/sys/fs/cgroup$_/cpu.max") // '' } @ancestors;
+        }
+        elsif (grep { $_ eq 'cpu' } split /,/, $controllers) {    # v1, mounted by its name or as cpu
+            for my $dir (map { ("$root/sys/fs/cgroup/$controllers$_", "$root/sys/fs/cgroup/cpu$_") } @ancestors) {
+                my ($quota, $period) = map { _read_file("$dir/$_") // '' } qw(cpu.cfs_quota_us cpu.cfs_period_us);
+                push @limits, "$quota $period";
+            }
+        }
+    }
+    my $min;
+    for (@limits) {
+        my ($quota, $period) = /\A\s*(\d+)\s+(\d+)\s*\z/ or next;    # "max ..." or -1: no limit
+        next unless $period;
+        my $cpus = int(($quota + $period - 1) / $period) || 1;
+        $min = $cpus if !defined $min || $cpus < $min;
+    }
+    return $min;
+}
+
+# /a/b -> /a/b, /a, '' (the cgroup root)
+sub _ancestors ($path) {
+    $path =~ s{/+\z}{};
+    my @paths = ($path);
+    push @paths, $path while $path =~ s{/[^/]*\z}{} && length $path;
+    push @paths, '' unless $paths[-1] eq '';
+    return @paths;
 }
 
 sub cuda_source ($self) {
@@ -576,7 +640,9 @@ and 2.7 times in double precision for a kernel made of little else).
 =back
 
 =item C<perl_processes>: number of processes for the perl engine, or C<max> for
-one per CPU (default 1). The rows of the grid (the first value of
+one per CPU the process may use (default 1); on Linux, C<max> follows the
+CPUs the process may run on (as set by C<taskset>) and a container's CPU
+limit. The rows of the grid (the first value of
 C<thread_index()>) are dealt out to forked processes, which send back their
 rows of the arrays in C<returns>; results are the same as with one process. Only
 kernels whose stores all use that value, unchanged, as the first index are
@@ -999,7 +1065,7 @@ hand-written CUDA. The perl engine takes 17 s with C<< perl_processes => 'max' >
 Repeated runs on the same data gain the most from device arrays. For
 Conway's Game of Life on a 1024 x 1024 board (C<author/bench-life.pl>), a
 step takes 7.5 ms with nested arrays, 0.95 ms with ndarrays and 0.08 ms with
-device arrays (C<< $runner->array >>); the perl engine takes 325 ms with
+device arrays (C<< $runner->array >>); the perl engine takes 250 ms with
 C<< perl_processes => 'max' >>.
 
 The GPU engine skips work it can prove unnecessary: an output that every

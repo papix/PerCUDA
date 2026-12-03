@@ -75,6 +75,12 @@ sub copy_array ($ref, $rank) {
 # 1e20 and inf give -1, -1e20 and -inf 0), nan as 0.
 sub int32 (@values) {
     no warnings qw(uninitialized numeric);
+
+    # pack 'l' gives exactly this (through the same SvIV), much faster, but
+    # refuses inf and nan.
+    local $@;
+    my @int = eval { unpack 'l*', pack 'l*', @values };
+    return @int unless $@;
     return unpack 'l*', pack 'L*', map { ($_ != $_ ? 0 : int) & 0xFFFFFFFF } @values;
 }
 
