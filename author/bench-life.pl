@@ -67,7 +67,7 @@ sub checksum ($nested) {
     return $sum;
 }
 
-my $gpu   = eval { require CUDA::DriverAPI; CUDA::DriverAPI->new };
+my $gpu   = PerCUDA->devices > 0;
 my $pdl   = $main::HAVE_PDL;
 my %modes = (
     perl => sub {
@@ -109,7 +109,7 @@ my %available = (
     perl    => 1,
     nested  => $gpu,
     ndarray => $gpu && $pdl,
-    device  => $gpu && PerCUDA->can('array'),
+    device  => $gpu,
 );
 
 # perl runs last: its large allocations slow down the modes measured after it.

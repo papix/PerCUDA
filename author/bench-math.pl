@@ -27,7 +27,7 @@ for my $k (1 .. 8) {
 $out->[$x] = $s;
 KERNEL
 
-my $gpu = eval { require CUDA::DriverAPI; CUDA::DriverAPI->new };
+my $gpu = PerCUDA->devices > 0;
 printf "%-7s %-7s %-6s %12s\n", 'engine', 'mode', 'type', 'ms / 1M elements';
 for my $engine ($gpu ? qw(gpu perl) : qw(perl)) {
     for my $precision (qw(single double)) {
