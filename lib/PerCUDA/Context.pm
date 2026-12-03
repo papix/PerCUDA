@@ -27,9 +27,10 @@ sub new ($class, %defaults) {
         if defined $defaults{mode} && $defaults{mode} !~ /\A(?:fast|compat|exact)\z/;
     my $context;
     if (!defined $engine || $engine eq 'gpu') {
-        $context = PerCUDA::Engine::GPU->context_available($defaults{device} // 0);
-        Carp::croak("PerCUDA: no usable GPU (CUDA::DriverAPI could not create a context)")
-            if !$context && defined $engine;
+        $context =
+            defined $engine
+            ? PerCUDA::Engine::GPU->context($defaults{device} // 0)
+            : PerCUDA::Engine::GPU->context_available($defaults{device} // 0);
     }
     $defaults{engine} = $context ? 'gpu' : 'perl';
     my $storage =
@@ -56,6 +57,9 @@ sub kernel ($self, %args) {
     # device stay the context's).
     return PerCUDA->new(%args, _context => $self->{defaults});
 }
+
+sub device      ($self) { return $self->{storage}->device }
+sub synchronize ($self) { $self->{storage}->synchronize; return }
 
 sub array ($self, @args) { return PerCUDA::_make_array($self->{storage}, $self->{defaults}{precision}, @args) }
 
@@ -103,6 +107,10 @@ C<< $runner->array >>. Any kernel of the context accepts it.
 =item C<< $context->engine >>
 
 C<gpu> or C<perl>.
+
+=item C<< $context->device >>, C<< $context->synchronize >>
+
+As for a runner (see L<PerCUDA/device> and L<PerCUDA/synchronize>).
 
 =back
 

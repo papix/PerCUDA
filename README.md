@@ -26,7 +26,7 @@ bound), the grid (2-dimensional because `thread_index()` gives two values, the s
 one, otherwise perl, with the same results) all have defaults. Options go in
 a hash after the types, if any:
 
-    sub histogram :GPU(int, int, { returns => [] }) ($labels, $counts) { ... }
+    sub blur :GPU(float, float, { check => 1 }) ($in, $out) { ... }
 
 Options known only at run time apply to all the `:GPU` subs of a package,
 and device arrays keep data on the GPU between calls:
@@ -189,9 +189,9 @@ Framework for Perl" (Fukumoto and Ishiura, IEICE Technical Report, 2014) and
     Runs use it in place: nothing is copied, a kernel that writes it changes it
     (whether or not it is in `returns`), and `run` returns it when it is in `returns`
     without copying the result back. On the GPU, `run` then returns before the
-    kernel finishes, and errors surface at the next `$array->get`. Copy the
-    contents back with `$array->get`. This removes the transfers from
-    repeated runs on the same data:
+    kernel finishes, and errors surface at the next `$array->get` or
+    `synchronize`. Copy the contents back with `$array->get`. This removes
+    the transfers from repeated runs on the same data:
 
         my $cur  = $life->array($board, type => 'int');
         my $next = $life->array(type => 'int', dims => [ 1024, 1024 ]);
@@ -202,7 +202,10 @@ Framework for Perl" (Fukumoto and Ishiura, IEICE Technical Report, 2014) and
         my $final = $cur->get;
 
     The same array cannot be passed for two arguments when the kernel writes
-    either of them.
+    either of them. `$array->set($data)` replaces its contents,
+    `$array->fill($value)` sets every element, `$array->copy_from($other)`
+    copies another array (on the GPU, without leaving the device) and
+    `$array->clone` makes a copy; see [PerCUDA::Array](https://metacpan.org/pod/PerCUDA%3A%3AArray).
 
     Device arrays also reduce all their elements, on the engine that holds
     them: `$array->sum`, `$array->min`, `$array->max`,
@@ -234,10 +237,27 @@ Framework for Perl" (Fukumoto and Ishiura, IEICE Technical Report, 2014) and
 
     The engine in use, and the generated CUDA C++ and Perl code.
 
+- `$runner->device`
+
+    The GPU the runner uses, or undef on the perl engine:
+    `{ ordinal => 0, name => 'NVIDIA GeForce RTX 4070 SUPER', compute_capability => '8.9', total_memory => $bytes, free_memory => $bytes }`.
+
+- `PerCUDA->devices`
+
+    Every CUDA device, described as by `device`, e.g. to choose the `device`
+    option; empty without CUDA::DriverAPI or a GPU.
+
+- `$runner->synchronize`
+
+    Waits until the GPU has finished all the work queued so far (runs on device
+    arrays, `fill`, `copy_from`), and reports a kernel error. Use it before
+    reading a clock. On the perl engine it does nothing, since runs finish before
+    they return. All runners on a device share it, so any of them waits for all.
+
 # FUNCTIONS
 
 For `:GPU` subs, called as `PerCUDA::name(...)` or imported, like
-[Getopt::Long](https://metacpan.org/pod/Getopt%3A%3ALong)'s `Configure` (`use PerCUDA qw(configure array runner)`):
+[Getopt::Long](https://metacpan.org/pod/Getopt%3A%3ALong)'s `Configure` (`use PerCUDA qw(configure array runner synchronize)`):
 
 - `configure(%args)`
 - `use PerCUDA { %args }`
@@ -262,6 +282,11 @@ For `:GPU` subs, called as `PerCUDA::name(...)` or imported, like
 
     The runner of a `:GPU` sub, e.g. for `->arguments`, `->engine` or
     `->cuda_source`.
+
+- `synchronize()`
+
+    `$runner->synchronize` on the engine of the calling package's
+    configuration.
 
 # KERNEL SUBS
 
@@ -515,8 +540,9 @@ Others:
 
 Perl 5.40 or later. The GPU engine needs [CUDA::DriverAPI](https://metacpan.org/pod/CUDA%3A%3ADriverAPI) with NVRTC (CUDA
 12.0 or later) and an NVIDIA GPU; without them, kernels run on the perl
-engine. [PDL](https://metacpan.org/pod/PDL) is optional; passing ndarrays to the GPU engine needs a
-CUDA::DriverAPI that accepts them in `write_array` and `read_array`.
+engine (`engine => 'gpu'` croaks with the reason). The object API of
+CUDA::DriverAPI (`CUDA::DriverAPI->device`) is required; older versions
+are reported as such. [PDL](https://metacpan.org/pod/PDL) is optional.
 
 # SEE ALSO
 

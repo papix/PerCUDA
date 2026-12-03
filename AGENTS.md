@@ -84,9 +84,16 @@ Setup, commands, layout and style are in `CONTRIBUTING.md`; read it first.
   the first kernel lookup in `run`, where `Engine::GPU` recompiles and
   retries once.
 - CUDA::DriverAPI (papix/CUDA-DriverAPI) is developed alongside; the GPU
-  engine uses its object API: `CUDA::DriverAPI->device`, the device's
-  `buffer`, `compile`, `load`, `compute_capability` and `synchronize`, the
-  buffer's `write_array`, `read_array`, `fill` and `size`, and
-  `$program->kernel($name)->launch(grid =>, block =>, shared =>, args =>)`
-  with buffers and `[type => value]` arguments. Check its POD before relying
-  on anything else.
+  engine uses its object API: `CUDA::DriverAPI->device` and `device_count`,
+  the device's `buffer`, `compile`, `load`, `compute_capability`, `name`,
+  `ordinal`, `memory_info` and `synchronize`, the buffer's `write_array`,
+  `read_array`, `write`, `fill`, `slice`, `copy_from`, `device` and `size`,
+  and `$program->kernel($name)->launch(grid =>, block =>, shared =>, args =>)`
+  with buffers and `[type => value]` arguments; errors are
+  `CUDA::DriverAPI::Error` objects (match `->name`, not the message). Check
+  its POD before relying on anything else.
+- Every `PerCUDA::Array` operation (`set`, `fill`, `copy_from`, `clone`)
+  exists on both engines with the conversions of `PerCUDA->array`;
+  `t/18_device.t` compares them exactly. The occupancy API
+  (`suggested_block_size`) was measured and gave no gain over the fixed
+  block table (2026-12-03); streams and asynchronous copies are not used.

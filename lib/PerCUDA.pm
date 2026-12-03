@@ -204,9 +204,10 @@ sub new ($class, %args) {
 
     my $context;
     if (!defined $engine || $engine eq 'gpu') {
-        $context = PerCUDA::Engine::GPU->context_available($args{device} // 0);
-        Carp::croak("PerCUDA: no usable GPU (CUDA::DriverAPI could not create a context)")
-            if !$context && defined $engine;
+        $context =
+            defined $engine
+            ? PerCUDA::Engine::GPU->context($args{device} // 0)
+            : PerCUDA::Engine::GPU->context_available($args{device} // 0);
     }
 
     $self->{engine} =
@@ -224,6 +225,12 @@ sub new ($class, %args) {
 
 sub engine ($self) { return $self->{engine}->name }
 
+# The GPU in use (name, compute_capability, memory), or undef on the perl engine.
+sub device ($self) { return $self->{engine}->device }
+
+# Every CUDA device as $runner->device describes it.
+sub devices ($class) { return PerCUDA::Engine::GPU->devices }
+
 # The arguments in run order with their types: (name => type, ...).
 sub arguments ($self) {
     return map { $_->{name} => PerCUDA::Data::type_name($_->{type}) } @{ $self->{analyzer}->args };
@@ -237,9 +244,9 @@ sub default_engine () {
 }
 
 # Functions of the :GPU subs' world, called as PerCUDA::name(...) or
-# imported (use PerCUDA qw(configure array runner)), like
+# imported (use PerCUDA qw(configure array runner synchronize)), like
 # Getopt::Long::Configure. PerCUDA->name(...) works as well.
-my %EXPORT = map { $_ => 1 } qw(configure array runner);
+my %EXPORT = map { $_ => 1 } qw(configure array runner synchronize);
 
 sub _function_args (@args) {
     shift @args if @args && defined $args[0] && !ref $args[0] && $args[0] eq __PACKAGE__;
@@ -258,9 +265,23 @@ sub array (@args) {
     return PerCUDA::Kernel->package_context(scalar caller)->array(_function_args(@args));
 }
 
+# Waits until the GPU has finished every run, reporting a kernel error; does
+# nothing on the perl engine. $runner->synchronize, or as a function for the
+# caller's configuration.
+sub synchronize (@args) {
+    my $self = $args[0];
+    if (Scalar::Util::blessed($self) && $self->isa(__PACKAGE__)) {
+        $self->{engine}->synchronize;
+        return;
+    }
+    require PerCUDA::Kernel;
+    PerCUDA::Kernel->package_context(scalar caller)->synchronize;
+    return;
+}
+
 # use PerCUDA: subs with the :GPU attribute run as kernels, and
 # thread_index() and grid_size() compile in them (use PerCUDA () does neither).
-# use PerCUDA qw(configure array runner): also import those functions.
+# use PerCUDA qw(configure array runner synchronize): also import those functions.
 # use PerCUDA { options }: also configure(options) when compiling, like
 # use Getopt::Long qw(:config ...).
 sub import ($class, @tags) {
@@ -275,7 +296,9 @@ sub import ($class, @tags) {
             *{ Symbol::qualify_to_ref($tag, $package) } = __PACKAGE__->can($tag);
         }
         else {
-            Carp::croak("PerCUDA: unknown import '$tag' (use 'configure', 'array', 'runner' or a hash of options)");
+            Carp::croak(
+                "PerCUDA: unknown import '$tag' (use 'configure', 'array', 'runner', 'synchronize' or a hash of options)"
+            );
         }
     }
     return;
@@ -439,7 +462,7 @@ C<$a>), the result (the written C<$c>) and the engine (the GPU when there is
 one, otherwise perl, with the same results) all have defaults. Options go in
 a hash after the types, if any:
 
-    sub histogram :GPU(int, int, { returns => [] }) ($labels, $counts) { ... }
+    sub blur :GPU(float, float, { check => 1 }) ($in, $out) { ... }
 
 Options known only at run time apply to all the C<:GPU> subs of a package,
 and device arrays keep data on the GPU between calls:
@@ -628,9 +651,9 @@ C<< precision => 'double' >>), like the default type of a kernel sub's arrays.
 Runs use it in place: nothing is copied, a kernel that writes it changes it
 (whether or not it is in C<returns>), and C<run> returns it when it is in C<returns>
 without copying the result back. On the GPU, C<run> then returns before the
-kernel finishes, and errors surface at the next C<< $array->get >>. Copy the
-contents back with C<< $array->get >>. This removes the transfers from
-repeated runs on the same data:
+kernel finishes, and errors surface at the next C<< $array->get >> or
+C<synchronize>. Copy the contents back with C<< $array->get >>. This removes
+the transfers from repeated runs on the same data:
 
     my $cur  = $life->array($board, type => 'int');
     my $next = $life->array(type => 'int', dims => [ 1024, 1024 ]);
@@ -641,7 +664,10 @@ repeated runs on the same data:
     my $final = $cur->get;
 
 The same array cannot be passed for two arguments when the kernel writes
-either of them.
+either of them. C<< $array->set($data) >> replaces its contents,
+C<< $array->fill($value) >> sets every element, C<< $array->copy_from($other) >>
+copies another array (on the GPU, without leaving the device) and
+C<< $array->clone >> makes a copy; see L<PerCUDA::Array>.
 
 Device arrays also reduce all their elements, on the engine that holds
 them: C<< $array->sum >>, C<< $array->min >>, C<< $array->max >>,
@@ -673,12 +699,29 @@ C<< (name => type, ...) >>, e.g. to check the default types of a kernel sub.
 
 The engine in use, and the generated CUDA C++ and Perl code.
 
+=item C<< $runner->device >>
+
+The GPU the runner uses, or undef on the perl engine:
+C<< { ordinal => 0, name => 'NVIDIA GeForce RTX 4070 SUPER', compute_capability => '8.9', total_memory => $bytes, free_memory => $bytes } >>.
+
+=item C<< PerCUDA->devices >>
+
+Every CUDA device, described as by C<device>, e.g. to choose the C<device>
+option; empty without CUDA::DriverAPI or a GPU.
+
+=item C<< $runner->synchronize >>
+
+Waits until the GPU has finished all the work queued so far (runs on device
+arrays, C<fill>, C<copy_from>), and reports a kernel error. Use it before
+reading a clock. On the perl engine it does nothing, since runs finish before
+they return. All runners on a device share it, so any of them waits for all.
+
 =back
 
 =head1 FUNCTIONS
 
 For C<:GPU> subs, called as C<PerCUDA::name(...)> or imported, like
-L<Getopt::Long>'s C<Configure> (C<use PerCUDA qw(configure array runner)>):
+L<Getopt::Long>'s C<Configure> (C<use PerCUDA qw(configure array runner synchronize)>):
 
 =over 4
 
@@ -706,6 +749,11 @@ accept it.
 
 The runner of a C<:GPU> sub, e.g. for C<< ->arguments >>, C<< ->engine >> or
 C<< ->cuda_source >>.
+
+=item C<synchronize()>
+
+C<< $runner->synchronize >> on the engine of the calling package's
+configuration.
 
 =back
 
@@ -986,8 +1034,9 @@ Others:
 
 Perl 5.40 or later. The GPU engine needs L<CUDA::DriverAPI> with NVRTC (CUDA
 12.0 or later) and an NVIDIA GPU; without them, kernels run on the perl
-engine. L<PDL> is optional; passing ndarrays to the GPU engine needs a
-CUDA::DriverAPI that accepts them in C<write_array> and C<read_array>.
+engine (C<< engine => 'gpu' >> croaks with the reason). The object API of
+CUDA::DriverAPI (C<< CUDA::DriverAPI->device >>) is required; older versions
+are reported as such. L<PDL> is optional.
 
 =head1 SEE ALSO
 

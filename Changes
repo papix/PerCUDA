@@ -2,6 +2,18 @@ Revision history for Perl extension PerCUDA
 
 {{$NEXT}}
 
+    - Require the object API of CUDA::DriverAPI (CUDA::DriverAPI->device,
+      Kernel->launch); an older CUDA::DriverAPI, like a missing driver or
+      an invalid device, is reported by engine => 'gpu' with the reason
+      (was: "CUDA::DriverAPI could not create a context")
+    - Device arrays: $array->set($data) replaces the contents,
+      $array->fill($value) sets every element, $array->copy_from($other)
+      copies another array (on the device for the GPU), $array->clone
+      copies it; identical on both engines
+    - $runner->synchronize, $context->synchronize and synchronize()
+      wait for the GPU and report kernel errors; $runner->device,
+      $context->device and PerCUDA->devices describe the GPUs (name,
+      compute capability, memory)
     - Rebuild of the 2013 prototype for Perl 5.40+ and CUDA 12+
     - Translate kernels written in Perl to CUDA C++ and compile them with
       NVRTC through CUDA::DriverAPI; cache compiled kernels on disk and
