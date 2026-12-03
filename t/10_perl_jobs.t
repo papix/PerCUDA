@@ -22,7 +22,7 @@ my $kernel =
     'my ($x, $y) = thread_index(); my $s = 0.0; for my $k (0 .. $in->[$x][$y] % 5) { $s += $k / 3; } $out->[$x][$y] = $s;';
 my $expected = runner($kernel)->run($in, []);
 
-for my $jobs (2, 4, 13, 50, 'auto') {
+for my $jobs (2, 4, 13, 50, 'max') {
     is scalar runner($kernel, perl_jobs => $jobs)->run($in, []), $expected, "perl_jobs => $jobs gives the same result";
 }
 

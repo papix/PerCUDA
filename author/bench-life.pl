@@ -1,6 +1,6 @@
 # Benchmarks Conway's Game of Life, where each step reads the previous board.
 #
-#   perl author/bench-life.pl [--size 1024] [--steps 100] [--perl-jobs auto] [MODE ...]
+#   perl author/bench-life.pl [--size 1024] [--steps 100] [--perl-jobs max] [MODE ...]
 #
 # Modes (default: all available):
 #   perl     perl engine, nested arrays
@@ -25,8 +25,8 @@ BEGIN {
 GetOptions(
     'size=i'      => \(my $size      = 1024),
     'steps=i'     => \(my $steps     = 100),
-    'perl-jobs=s' => \(my $perl_jobs = 'auto'),
-) or die "usage: $0 [--size N] [--steps N] [--perl-jobs N|auto] [MODE ...]\n";
+    'perl-jobs=s' => \(my $perl_jobs = 'max'),
+) or die "usage: $0 [--size N] [--steps N] [--perl-jobs N|max] [MODE ...]\n";
 
 my $KERNEL = <<'KERNEL';
 my ($x, $y)           = thread_index();

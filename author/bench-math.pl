@@ -38,7 +38,7 @@ for my $engine ($gpu ? qw(gpu perl) : qw(perl)) {
                 engine    => $engine,
                 mode      => $mode,
                 precision => $precision,
-                perl_jobs => 'auto',
+                perl_jobs => 'max',
                 argument  => [ in => $type, out => $type ],
                 returns   => ['out'],
                 source    => $KERNEL,

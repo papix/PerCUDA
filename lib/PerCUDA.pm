@@ -92,9 +92,9 @@ sub new ($class, %args) {
     my $mode = $args{mode} // 'compat';
     Carp::croak("PerCUDA: mode must be 'fast', 'compat' or 'exact'") unless $mode =~ /\A(?:fast|compat|exact)\z/;
     my $perl_jobs = $args{perl_jobs} // 1;
-    Carp::croak("PerCUDA: perl_jobs must be a positive integer or 'auto'")
-        unless $perl_jobs =~ /\A(?:[1-9][0-9]*|auto)\z/;
-    $perl_jobs = _cpu_count() if $perl_jobs eq 'auto';
+    Carp::croak("PerCUDA: perl_jobs must be a positive integer or 'max'")
+        unless $perl_jobs =~ /\A(?:[1-9][0-9]*|max)\z/;
+    $perl_jobs = _cpu_count() if $perl_jobs eq 'max';
 
     my $ast       = PerCUDA::Parser->new(source => $source)->parse;
     my $constants = $args{constant} // {};
@@ -575,12 +575,14 @@ and 2.7 times in double precision for a kernel made of little else).
 
 =back
 
-=item C<perl_jobs>: number of processes for the perl engine, or C<auto> for
+=item C<perl_jobs>: number of processes for the perl engine, or C<max> for
 one per CPU (default 1). The rows of the grid (the first value of
 C<thread_index()>) are dealt out to forked processes, which send back their
 rows of the arrays in C<returns>; results are the same as with one process. Only
 kernels whose stores all use that value, unchanged, as the first index are
-split; others run in one process.
+split; others run in one process. Forking and sending the rows back take
+time, so quick kernels, and kernels that do little per element of large
+arrays, run slower than in one process.
 
 =item C<check>: true to check every array index (default off). An index out
 of range on either engine makes C<run> die with the array, the dimension, the
@@ -991,14 +993,14 @@ On a GeForce RTX 4070 SUPER with a Core i7-14700F, a 1024 x 1024 single
 precision matrix multiplication (C<eg/benchmark.pl>) takes per C<run> on the
 GPU about 20 ms with nested arrays (13 ms when the output array is reused),
 most of it converting the Perl arrays, and 2.2 ms with ndarrays, close to
-hand-written CUDA. The perl engine takes 17 s with C<< perl_jobs => 'auto' >>
+hand-written CUDA. The perl engine takes 17 s with C<< perl_jobs => 'max' >>
 (11 s with C<< mode => 'fast' >>).
 
 Repeated runs on the same data gain the most from device arrays. For
 Conway's Game of Life on a 1024 x 1024 board (C<author/bench-life.pl>), a
 step takes 7.5 ms with nested arrays, 0.95 ms with ndarrays and 0.08 ms with
 device arrays (C<< $runner->array >>); the perl engine takes 325 ms with
-C<< perl_jobs => 'auto' >>.
+C<< perl_jobs => 'max' >>.
 
 The GPU engine skips work it can prove unnecessary: an output that every
 thread overwrites (C<< $out->[$i][$j] = ... >> with C<thread_index()>'s
