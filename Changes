@@ -2,10 +2,11 @@ Revision history for Perl extension PerCUDA
 
 {{$NEXT}}
 
-    - Require the object API of CUDA::DriverAPI (CUDA::DriverAPI->device,
-      Kernel->launch); an older CUDA::DriverAPI, like a missing driver or
-      an invalid device, is reported by engine => 'gpu' with the reason
-      (was: "CUDA::DriverAPI could not create a context")
+    - Incompatible: require the object API of CUDA::DriverAPI
+      (CUDA::DriverAPI->device, Kernel->launch); an older CUDA::DriverAPI,
+      like a missing driver or an invalid device, is reported by
+      engine => 'gpu' with the reason (was: "CUDA::DriverAPI could not
+      create a context")
     - Device arrays: $array->set($data) replaces the contents,
       $array->fill($value) sets every element, $array->copy_from($other)
       copies another array (on the device for the GPU), $array->clone

@@ -34,6 +34,8 @@ for my $engine (both_engines()) {
             is $result{$engine}{$type}{fill100003}[-1], $result{$engine}{$type}{fill100003}[0],
                 "$type: fill reaches the last element";
         }
+        is $pc->array(type => 'double', dims => [1])->fill('1.50')->get->[0] . '', '1.5',
+            'fill stores a number, not the string';
         my $f = $pc->array(type => 'float', dims => [2])->fill($NAN);
         ok((grep { $_ != $_ } @{ $f->get }) == 2, 'fill with nan');
 

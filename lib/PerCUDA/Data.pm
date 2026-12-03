@@ -69,8 +69,9 @@ sub copy_array ($ref, $rank) {
     return [ map { copy_array($_, $rank - 1) } @$ref ];
 }
 
-# Values as CUDA::DriverAPI stores them in an int (I32)SvIV: truncated, the
-# low 32 bits of numbers beyond, nan as 0, inf as -1 and -inf as 0.
+# Values as CUDA::DriverAPI stores them in an int (I32)SvIV: truncated, then
+# the low 32 bits of the 64-bit integer (numbers beyond 64 bits saturate, so
+# 1e20 and inf give -1, -1e20 and -inf 0), nan as 0.
 sub int32 (@values) {
     no warnings qw(uninitialized numeric);
     return unpack 'l*', pack 'L*', map { ($_ != $_ ? 0 : int) & 0xFFFFFFFF } @values;

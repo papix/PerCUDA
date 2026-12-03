@@ -56,7 +56,7 @@ sub set ($self, $data) {
 # Sets every element to $value (converted to the array's type).
 sub fill ($self, $value) {
     Carp::croak('PerCUDA: fill needs a number') unless defined $value && !ref $value && looks_like_number($value);
-    $self->{owner}->array_fill($self, $value);
+    $self->{owner}->array_fill($self, 0 + $value);    # a number on both engines, not a string like "1.50"
     return $self;
 }
 
