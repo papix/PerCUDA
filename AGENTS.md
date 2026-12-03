@@ -81,8 +81,12 @@ Setup, commands, layout and style are in `CONTRIBUTING.md`; read it first.
 - All runners for a device share one CUDA context, so a sticky kernel error
   breaks every runner in the process.
 - The driver loads code lazily: a broken cache entry loads fine and fails at
-  the first `run`, where `Engine::GPU` recompiles and retries once.
+  the first kernel lookup in `run`, where `Engine::GPU` recompiles and
+  retries once.
 - CUDA::DriverAPI (papix/CUDA-DriverAPI) is developed alongside; the GPU
-  engine uses its `buffer`, `write_array`, `read_array`, `fill`, `compile`,
-  `load`, `compute_capability` and `run` with `[type => value]` arguments.
-  Check its POD before relying on anything else.
+  engine uses its object API: `CUDA::DriverAPI->device`, the device's
+  `buffer`, `compile`, `load`, `compute_capability` and `synchronize`, the
+  buffer's `write_array`, `read_array`, `fill` and `size`, and
+  `$program->kernel($name)->launch(grid =>, block =>, shared =>, args =>)`
+  with buffers and `[type => value]` arguments. Check its POD before relying
+  on anything else.

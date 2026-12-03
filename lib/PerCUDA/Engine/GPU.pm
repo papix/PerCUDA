@@ -56,7 +56,7 @@ my %CONTEXT;
 sub context_available ($class, $device = 0) {
     return $CONTEXT{$device} //= eval {
         require CUDA::DriverAPI;
-        CUDA::DriverAPI->new(device => $device);
+        CUDA::DriverAPI->device($device);
     };
 }
 
@@ -68,13 +68,19 @@ sub _buffer ($self, $i, $size) {
     return $self->{buffers}{$i} = $self->{context}->buffer(size => $size);
 }
 
-sub _launch ($self, $slot, @launch) {
-    my $ctx = $self->{context};
-    return $ctx->run($slot->{program}, @launch) unless $slot->{from_cache};
+sub _launch ($self, $slot, $name, $args, $config) {
+    my %launch = (
+        grid   => [ @$config[ 0 .. 2 ] ],
+        block  => [ @$config[ 3 .. 5 ] ],
+        shared => $config->[6] // 0,
+        args   => $args,
+    );
+    my $kernel = sub { ($slot->{kernels}{$name} //= $slot->{program}->kernel($name))->launch(%launch) };
+    return $kernel->() unless $slot->{from_cache};
 
     # The driver loads a cached image on its first use, so a broken cache
     # entry fails here: compile again and retry once.
-    my $ok  = eval { $ctx->run($slot->{program}, @launch); 1 };
+    my $ok  = eval { $kernel->(); 1 };
     my $err = $@;
     $slot->{from_cache} = 0;
     return if $ok;
@@ -82,7 +88,8 @@ sub _launch ($self, $slot, @launch) {
         unless $err =~
         /CUDA_ERROR_(?:INVALID_IMAGE|INVALID_PTX|INVALID_SOURCE|NO_BINARY_FOR_GPU|UNSUPPORTED_PTX_VERSION)/;
     $slot->{program} = $self->{compiler}->compile($slot->{source});
-    $ctx->run($slot->{program}, @launch);
+    $slot->{kernels} = {};
+    $kernel->();
     return;
 }
 
