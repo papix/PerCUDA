@@ -18,6 +18,10 @@ Setup, commands, layout and style are in `CONTRIBUTING.md`; read it first.
   no `dim` option). `run` returns the arrays named by `returns` (formerly
   `retval`). Removed options are reported through
   `PerCUDA::Data::removed_option` at every entry point.
+- Versions are dotted Semantic Versioning, `v0.0.1` first (the maintainer's
+  decision; see VERSIONING in `lib/PerCUDA.pm`). Never write a decimal
+  version such as `0.02`: version.pm reads it as `v0.20.0`. Release with
+  `minil prepare vX.Y.Z`, then `minil release --skip-prepare`.
 - English only (the maintainer's decision): code, docs, commit messages, pull
   requests and issues. `author/lint.sh` flags Japanese text in files.
 - No experimental Perl features (the maintainer's decision); stable `use v5.40`
@@ -81,8 +85,19 @@ Setup, commands, layout and style are in `CONTRIBUTING.md`; read it first.
 - All runners for a device share one CUDA context, so a sticky kernel error
   breaks every runner in the process.
 - The driver loads code lazily: a broken cache entry loads fine and fails at
-  the first `run`, where `Engine::GPU` recompiles and retries once.
+  the first kernel lookup in `run`, where `Engine::GPU` recompiles and
+  retries once.
 - CUDA::DriverAPI (papix/CUDA-DriverAPI) is developed alongside; the GPU
-  engine uses its `buffer`, `write_array`, `read_array`, `fill`, `compile`,
-  `load`, `compute_capability` and `run` with `[type => value]` arguments.
-  Check its POD before relying on anything else.
+  engine uses its object API: `CUDA::DriverAPI->device` and `device_count`,
+  the device's `buffer`, `compile`, `load`, `compute_capability`, `name`,
+  `ordinal`, `memory_info` and `synchronize`, the buffer's `write_array`,
+  `read_array`, `write`, `fill`, `slice`, `copy_from`, `device` and `size`,
+  and `$program->kernel($name)->launch(grid =>, block =>, shared =>, args =>)`
+  with buffers and `[type => value]` arguments; errors are
+  `CUDA::DriverAPI::Error` objects (match `->name`, not the message). Check
+  its POD before relying on anything else.
+- Every `PerCUDA::Array` operation (`set`, `fill`, `copy_from`, `clone`)
+  exists on both engines with the conversions of `PerCUDA->array`;
+  `t/18_device.t` compares them exactly. The occupancy API
+  (`suggested_block_size`) was measured and gave no gain over the fixed
+  block table (2026-12-03); streams and asynchronous copies are not used.

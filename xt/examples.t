@@ -2,13 +2,15 @@ use v5.40;
 use Test2::V0;
 use File::Temp qw(tempdir);
 use FindBin;
+use lib "$FindBin::Bin/../lib";
+use PerCUDA ();
 
 # Run the examples in eg/ with small inputs on every available engine, so that
 # the documentation stays working code.
 my $eg = "$FindBin::Bin/../eg";
 local $ENV{PERCUDA_CACHE_DIR} = tempdir(CLEANUP => 1);
 
-my @engines = ('perl', (eval { require CUDA::DriverAPI; CUDA::DriverAPI->new } ? 'gpu' : ()));
+my @engines = ('perl', (PerCUDA->devices ? 'gpu' : ()));
 
 sub run_example (@command) {
     my $output = qx{$^X @command 2>/dev/null};

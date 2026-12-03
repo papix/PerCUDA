@@ -1,7 +1,10 @@
 package PerCUDA::Array;
 use v5.40;
 use Carp          ();
+use Scalar::Util  qw(blessed looks_like_number);
 use PerCUDA::Data qw(is_ndarray type_name);
+
+our @CARP_NOT = qw(PerCUDA::Engine PerCUDA::Engine::GPU PerCUDA::Engine::Perl);
 
 # An array that stays with an engine between runs: in device memory for the
 # gpu engine, as a nested array already converted to its type for the perl
@@ -37,6 +40,44 @@ sub get ($self, %args) {
     }
     @$into = @$copy;
     return $into;
+}
+
+# Replaces the contents in place with a nested array or ndarray of the same
+# shape, converted like the data of PerCUDA->array.
+sub set ($self, $data) {
+    Carp::croak('PerCUDA: set needs a nested array or ndarray') unless ref $data;
+    my (undef, $dims) = $self->{owner}->array_shape($data, undef);
+    Carp::croak("PerCUDA: set needs an array of dims [@{ $self->{dims} }], not [@$dims]")
+        unless "@$dims" eq "@{ $self->{dims} }";
+    $self->{owner}->array_set($self, $data);
+    return $self;
+}
+
+# Sets every element to $value (converted to the array's type).
+sub fill ($self, $value) {
+    Carp::croak('PerCUDA: fill needs a number') unless defined $value && !ref $value && looks_like_number($value);
+    $self->{owner}->array_fill($self, 0 + $value);    # a number on both engines, not a string like "1.50"
+    return $self;
+}
+
+# Copies the contents of another array of the same engine, type and dims.
+sub copy_from ($self, $from) {
+    Carp::croak('PerCUDA: copy_from needs a PerCUDA::Array') unless blessed $from && $from->isa(__PACKAGE__);
+    return $self if $from == $self;
+    Carp::croak("PerCUDA: cannot copy a $from->{engine} array to a $self->{engine} array")
+        if $from->{engine} ne $self->{engine};
+    Carp::croak('PerCUDA: cannot copy a ' . $from->type . ' array to a ' . $self->type . ' array')
+        if $from->{type} ne $self->{type};
+    Carp::croak("PerCUDA: cannot copy an array of dims [@{ $from->{dims} }] to one of dims [@{ $self->{dims} }]")
+        if "@{ $from->{dims} }" ne "@{ $self->{dims} }";
+    $self->{owner}->array_copy($self, $from);
+    return $self;
+}
+
+# A new array on the same engine with a copy of the contents.
+sub clone ($self) {
+    my $copy = $self->{owner}->make_array(undef, [ @{ $self->{dims} } ], scalar @{ $self->{dims} }, $self->{type});
+    return $copy->copy_from($self);
 }
 
 # Reductions over every element, in the same order on both engines (see
@@ -97,6 +138,31 @@ Created by L<PerCUDA/array>. See there for how runs use it.
 
 Copies the contents back to Perl, as a new nested array or into the given
 nested array or ndarray (an ndarray must have the matching type).
+
+=item C<< $array->set($nested_or_ndarray) >>
+
+Replaces the contents with a nested array or ndarray of the same dims,
+converted as by L<PerCUDA/array>. Runners that use the array see the new
+contents at their next run. Returns the array.
+
+=item C<< $array->fill($value) >>
+
+Sets every element to C<$value>, converted to the array's type (truncated
+for C<int>, rounded for C<float>). Returns the array, so that
+C<< $runner->array(dims => [ 512, 512 ])->fill(1) >> makes an array of ones.
+
+=item C<< $array->copy_from($other) >>
+
+Copies the contents of another array of the same engine, type and dims; on
+the GPU the copy stays on the device. Returns the array.
+
+=item C<< $array->clone >>
+
+A new array on the same engine with a copy of the contents.
+
+On the GPU, C<fill>, C<copy_from> and C<clone> are queued like kernel runs
+and return without waiting; C<set> returns once the driver has taken the
+data. Everything is done in order, so the next run or C<get> sees the result.
 
 =item C<< $array->sum >>, C<< $array->min >>, C<< $array->max >>, C<< $array->argmin >>, C<< $array->argmax >>
 

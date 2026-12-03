@@ -32,11 +32,43 @@ sub name ($self) { return 'perl' }
 sub perl_source ($self) { return $self->{perl_source} }
 
 sub make_array ($self, $data, $dims, $rank, $type) {
-    my $nested  = !defined $data ? zeros($dims) : is_ndarray($data) ? $data->unpdl : $data;
-    my $convert = $type eq 'i' || ($type eq 'f' && ($self->{mode} // 'compat') ne 'fast');
-    $nested = $convert ? convert_array($nested, $rank, $type) : copy_array($nested, $rank) if defined $data;
+    my $nested = defined $data ? $self->_converted($data, $rank, $type) : zeros($dims);
     return PerCUDA::Array->_new(engine => 'perl', type => $type, dims => $dims, data => $nested, owner => $self);
 }
+
+# A copy of a nested array or ndarray converted as the GPU stores it
+# (single precision rounding is skipped in mode => 'fast').
+sub _converted ($self, $data, $rank, $type) {
+    my $nested  = is_ndarray($data) ? $data->unpdl : $data;
+    my $convert = $type eq 'i' || ($type eq 'f' && ($self->{mode} // 'compat') ne 'fast');
+    return $convert ? convert_array($nested, $rank, $type) : copy_array($nested, $rank);
+}
+
+# Device array contents, in place, as in PerCUDA::Engine::GPU.
+sub array_set ($self, $array, $data) {
+    @{ $array->{data} } = @{ $self->_converted($data, scalar @{ $array->{dims} }, $array->{type}) };
+    return;
+}
+
+sub array_fill ($self, $array, $value) {
+    my ($converted) = @{ $self->_converted([$value], 1, $array->{type}) };
+    my sub filled ($dims) {
+        return [ ($converted) x $dims->[0] ] if @$dims == 1;
+        my @inner = @{$dims}[ 1 .. $#$dims ];
+        return [ map { __SUB__->(\@inner) } 1 .. $dims->[0] ];
+    }
+    @{ $array->{data} } = @{ filled($array->{dims}) };
+    return;
+}
+
+sub array_copy ($self, $to, $from) {
+    @{ $to->{data} } = @{ copy_array($from->{data}, scalar @{ $from->{dims} }) };
+    return;
+}
+
+sub synchronize ($self) { return }
+
+sub device ($self) { return undef }    ## no critic (ProhibitExplicitReturnUndef)
 
 # Reduces a device array; replays the GPU's order unless mode => 'fast'.
 sub reduce ($self, $array, $op) {

@@ -2,10 +2,10 @@ package PerCUDA::Engine::GPU;
 use v5.40;
 use parent 'PerCUDA::Engine';
 use Carp         ();
-use Scalar::Util qw(refaddr);
+use Scalar::Util qw(blessed refaddr);
 use PerCUDA::Array;
 use PerCUDA::CodeGen::CUDA;
-use PerCUDA::Data qw(is_ndarray ndarray_has_type);
+use PerCUDA::Data qw(int32 ndarray_has_type);
 use PerCUDA::Compiler;
 use PerCUDA::Reduce;
 
@@ -50,15 +50,52 @@ sub name ($self) { return 'gpu' }
 
 # One context per device, shared by every runner for the life of the process:
 # releasing the last reference destroys the primary context, and creating it
-# again costs tens of milliseconds.
-my %CONTEXT;
+# again costs tens of milliseconds. %UNAVAILABLE keeps why a device could not
+# be used, for the error of engine => 'gpu'.
+my (%CONTEXT, %UNAVAILABLE);
 
 sub context_available ($class, $device = 0) {
     return $CONTEXT{$device} //= eval {
         require CUDA::DriverAPI;
-        CUDA::DriverAPI->new(device => $device);
+        die "this CUDA::DriverAPI ($CUDA::DriverAPI::VERSION) is older than its object API; update it\n"
+            unless CUDA::DriverAPI->can('device');
+        CUDA::DriverAPI->device($device);
+    } // do {
+        my $err = $@;
+        $UNAVAILABLE{$device} = blessed $err && $err->can('message') ? $err->message : "$err" =~ s/\s+\z//r;
+        undef;
     };
 }
+
+# The context of $device, or a croak saying why there is none.
+sub context ($class, $device = 0) {
+    return $class->context_available($device)
+        // Carp::croak("PerCUDA: no usable GPU (device $device): $UNAVAILABLE{$device}");
+}
+
+# Name, compute capability and memory of a device.
+sub device_info ($class, $context) {
+    my ($free, $total) = $context->memory_info;
+    return {
+        ordinal            => $context->ordinal,
+        name               => $context->name,
+        compute_capability => join('.', $context->compute_capability),
+        total_memory       => $total,
+        free_memory        => $free,
+    };
+}
+
+# Every usable CUDA device, as device_info; none without CUDA::DriverAPI or a
+# driver. Listing opens (and keeps) the context of every device.
+sub devices ($class) {
+    my $count = eval { require CUDA::DriverAPI; CUDA::DriverAPI->can('device') && CUDA::DriverAPI->device_count }
+        || 0;
+    return map { $class->device_info($_) } grep { defined } map { $class->context_available($_) } 0 .. $count - 1;
+}
+
+sub device ($self) { return $self->device_info($self->{context}) }
+
+sub synchronize ($self) { $self->{context}->synchronize; return }
 
 # Device buffer of argument $i, reused while its size does not change.
 sub _buffer ($self, $i, $size) {
@@ -68,21 +105,29 @@ sub _buffer ($self, $i, $size) {
     return $self->{buffers}{$i} = $self->{context}->buffer(size => $size);
 }
 
-sub _launch ($self, $slot, @launch) {
-    my $ctx = $self->{context};
-    return $ctx->run($slot->{program}, @launch) unless $slot->{from_cache};
+sub _launch ($self, $slot, $name, $args, $config) {
+    my %launch = (
+        grid   => [ @$config[ 0 .. 2 ] ],
+        block  => [ @$config[ 3 .. 5 ] ],
+        shared => $config->[6] // 0,
+        args   => $args,
+    );
+    my $kernel = sub { ($slot->{kernels}{$name} //= $slot->{program}->kernel($name))->launch(%launch) };
+    return $kernel->() unless $slot->{from_cache};
 
     # The driver loads a cached image on its first use, so a broken cache
     # entry fails here: compile again and retry once.
-    my $ok  = eval { $ctx->run($slot->{program}, @launch); 1 };
+    my $ok  = eval { $kernel->(); 1 };
     my $err = $@;
     $slot->{from_cache} = 0;
     return if $ok;
+    my $code = blessed $err && $err->isa('CUDA::DriverAPI::Error') ? $err->name : '';
     die $err
-        unless $err =~
-        /CUDA_ERROR_(?:INVALID_IMAGE|INVALID_PTX|INVALID_SOURCE|NO_BINARY_FOR_GPU|UNSUPPORTED_PTX_VERSION)/;
+        unless $code =~
+        /\ACUDA_ERROR_(?:INVALID_IMAGE|INVALID_PTX|INVALID_SOURCE|NO_BINARY_FOR_GPU|UNSUPPORTED_PTX_VERSION)\z/;
     $slot->{program} = $self->{compiler}->compile($slot->{source});
-    $ctx->run($slot->{program}, @launch);
+    $slot->{kernels} = {};
+    $kernel->();
     return;
 }
 
@@ -118,17 +163,6 @@ sub reduce ($self, $array, $op) {
     return ($value, $index);
 }
 
-# Versions of CUDA::DriverAPI before PDL support reject ndarrays as non-array
-# references; say what to do instead.
-sub _ndarray_guard ($ndarray, $code) {
-    return $code->() unless $ndarray;
-    my @result = eval { $code->() };
-    return @result unless $@;
-    Carp::croak("PerCUDA: this CUDA::DriverAPI does not accept PDL ndarrays; update it, or pass nested arrays")
-        if $@ =~ /(?:Expected an array reference|into must be an array reference)/;
-    die $@;
-}
-
 sub make_array ($self, $data, $dims, $rank, $type) {
     my $bytes = $SIZE{$type};
     $bytes *= $_ for @$dims;
@@ -137,9 +171,43 @@ sub make_array ($self, $data, $dims, $rank, $type) {
         $buffer->fill(0);
     }
     elsif ($bytes) {
-        _ndarray_guard(is_ndarray($data), sub { $buffer->write_array($data, type => $TYPE{$type}, rank => $rank) });
+        $buffer->write_array($data, type => $TYPE{$type}, rank => $rank);
     }
     return PerCUDA::Array->_new(engine => 'gpu', type => $type, dims => $dims, buffer => $buffer, owner => $self);
+}
+
+# Device array contents, in place (see PerCUDA::Array): set uploads a nested
+# array or ndarray of the array's shape, fill sets every element, copy copies
+# another device array of the same type and shape.
+sub array_set ($self, $array, $data) {
+    $array->{buffer}->write_array($data, type => $TYPE{ $array->{type} }, rank => scalar @{ $array->{dims} });
+    return;
+}
+
+sub array_fill ($self, $array, $value) {
+    my $n = 1;
+    $n *= $_ for @{ $array->{dims} };
+    return unless $n;
+    my $buffer = $array->{buffer};
+    return $buffer->fill($array->{type} eq 'i' ? int32($value) : $value, type => $TYPE{ $array->{type} })
+        if $array->{type} ne 'd';
+
+    # The driver fills at most 4-byte patterns: write one double, then
+    # double the filled part with copies on the device.
+    my $bytes = $n * $SIZE{d};
+    $buffer->write(pack 'd', $value);
+    for (my $done = $SIZE{d}; $done < $bytes; $done *= 2) {
+        my $size = $done < $bytes - $done ? $done : $bytes - $done;
+        $buffer->slice($done, $size)->copy_from($buffer->slice(0, $size));
+    }
+    return;
+}
+
+sub array_copy ($self, $to, $from) {
+    Carp::croak('PerCUDA: cannot copy between device arrays on different devices')
+        if $to->{buffer}->device->ordinal != $from->{buffer}->device->ordinal;
+    $to->{buffer}->copy_from($from->{buffer});
+    return;
 }
 
 sub run ($self, @values) {
@@ -178,8 +246,7 @@ sub run ($self, @values) {
         elsif ($bytes) {
 
             # a nested array is converted in C; an ndarray is copied as is
-            _ndarray_guard($layout->{arrays}{$i}{ndarray},
-                sub { $buf{$i}->write_array($values[$i], type => $TYPE{ $arg->{type} }, rank => $arg->{rank}) });
+            $buf{$i}->write_array($values[$i], type => $TYPE{ $arg->{type} }, rank => $arg->{rank});
         }
     }
 
@@ -241,15 +308,10 @@ sub run ($self, @values) {
 
         # filled in place: a nested array reuses its rows and scalars, an
         # ndarray of the type is reshaped
-        _ndarray_guard(
-            $layout->{arrays}{$i}{ndarray},
-            sub {
-                $buf{$i}->read_array(
-                    type => $TYPE{ $self->{args}[$i]{type} },
-                    dims => $layout->{arrays}{$i}{dims},
-                    into => $values[$i],
-                );
-            }
+        $buf{$i}->read_array(
+            type => $TYPE{ $self->{args}[$i]{type} },
+            dims => $layout->{arrays}{$i}{dims},
+            into => $values[$i],
         );
         push @results, $values[$i];
     }
