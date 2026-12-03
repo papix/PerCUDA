@@ -133,6 +133,7 @@ subtest 'why there is no GPU' => sub {
         eval { PerCUDA->context(engine => 'gpu') };
         print $@;
     };
+    local $ENV{PERL5OPT};    # a -M module could load CUDA::DriverAPI before the fake one
     open my $pipe, '-|', $^X, "-I$dir", '-Ilib', '-e', $code or die $!;
     my $out = do { local $/; <$pipe> };
     close $pipe;
