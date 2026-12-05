@@ -25,8 +25,6 @@ my %INDEX_FUNCTION = map {
     $func => sub (@) { Carp::croak("PerCUDA: $func() can only be called in a kernel") }
 } sort keys %PerCUDA::Parser::INDEX;
 
-my %OPTION =
-    map { $_ => 1 } qw(argument size returns constant precision mode engine check perl_processes cache_dir device);
 my %KERNEL;    # refaddr of a :GPU sub => sub returning its runner
 my %SOURCE;    # refaddr of a sub => [ parameter names, body, package ]
 my %ATTRIBUTE;    # refaddr of a :GPU sub => arguments of PerCUDA->new from its attribute
@@ -78,11 +76,7 @@ sub parse_attribute ($text, $package = "main") {
     my $options = _evaluate($text, $package);
     Carp::croak("PerCUDA: :GPU options must be one hash after the types, e.g. :GPU(float, { precision => 'double' })")
         unless ref $options eq 'HASH';
-    for my $key (sort keys %$options) {
-        my $removed = PerCUDA::Data::removed_option($key);
-        Carp::croak("PerCUDA: $removed") if $removed;
-        Carp::croak("PerCUDA: unknown :GPU option '$key'") unless $OPTION{$key};
-    }
+    PerCUDA::_check_options($options, ':GPU ');
     return (\@types, $options);
 }
 
@@ -226,6 +220,22 @@ sub _install ($pkg, $cv, $attribute) {
             unless @$names == @$types;
         Carp::croak("PerCUDA: :GPU gives the types twice (in the list and in 'argument')") if $options->{argument};
         $args{argument} = [ map { $names->[$_] => $types->[$_] } 0 .. $#$names ];
+    }
+
+    # What names the parameters can be checked now, not at the first call.
+    my %param     = map { $_ => 1 } @$names;
+    my $arguments = $options->{argument} // [];
+    for (my $i = 0; $i < @$arguments; $i += 2) {
+        Carp::croak("PerCUDA: argument '$arguments->[$i]' is not a parameter of sub $name")
+            unless $param{ $arguments->[$i] };
+    }
+    my $listed = sub ($value) { ref $value ? @$value : defined $value ? ($value) : () };
+    for my $returned ($listed->($options->{returns})) {
+        Carp::croak("PerCUDA: '$returned' in returns is not an argument of sub $name") unless $param{$returned};
+    }
+    for my $size ($listed->($options->{size})) {
+        next if $size =~ /\A[0-9]+\z/;
+        Carp::croak("PerCUDA: size '$size' is not an argument of sub $name") unless $param{$size};
     }
 
     # Built on the first call, when the package's constants all exist, from

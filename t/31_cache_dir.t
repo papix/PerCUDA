@@ -11,6 +11,7 @@ package FakeContext {
     sub compute_capability { return (8, 6) }
 }
 
+$CUDA::DriverAPI::VERSION //= 0;    # as when CUDA::DriverAPI is not loaded
 sub compiler (%args) { PerCUDA::Compiler->new(context => bless({}, 'FakeContext'), %args) }
 
 # Runs $code with exactly these variables set (HOME is always set).

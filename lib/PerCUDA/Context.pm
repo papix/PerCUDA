@@ -10,28 +10,11 @@ our @CARP_NOT = qw(PerCUDA PerCUDA::Engine);
 # Options shared by several kernels (PerCUDA->context): the engine is chosen
 # once, and device arrays can be made without a kernel.
 
-my %OPTION =
-    map { $_ => 1 } qw(argument size returns constant precision mode engine check perl_processes cache_dir device);
-
 sub new ($class, %defaults) {
-    for my $key (sort keys %defaults) {
-        my $removed = PerCUDA::Data::removed_option($key);
-        Carp::croak("PerCUDA: $removed") if $removed;
-        Carp::croak("PerCUDA: unknown option '$key'") unless $OPTION{$key};
-    }
-    my $engine = $defaults{engine} // PerCUDA::default_engine();
-    Carp::croak("PerCUDA: engine must be 'gpu' or 'perl'") if defined $engine && $engine !~ /\A(?:gpu|perl)\z/;
-    Carp::croak("PerCUDA: precision must be 'single' or 'double'")
-        if defined $defaults{precision} && $defaults{precision} !~ /\A(?:single|double)\z/;
-    Carp::croak("PerCUDA: mode must be 'fast', 'compat' or 'exact'")
-        if defined $defaults{mode} && $defaults{mode} !~ /\A(?:fast|compat|exact)\z/;
-    my $context;
-    if (!defined $engine || $engine eq 'gpu') {
-        $context =
-            defined $engine
-            ? PerCUDA::Engine::GPU->context($defaults{device} // 0)
-            : PerCUDA::Engine::GPU->context_available($defaults{device} // 0);
-    }
+    local $@;    # loading and building must not clobber the caller's $@
+    PerCUDA::_check_options(\%defaults);
+    my $engine  = $defaults{engine} // PerCUDA::default_engine();
+    my $context = PerCUDA::_select_context($engine, $defaults{device});
     $defaults{engine} = $context ? 'gpu' : 'perl';
     my $storage =
         $context
