@@ -231,7 +231,7 @@ sub _run_parallel ($self, $call, $layout, $results) {
 # (both exact), which is twice as fast as Storable, when the array can only
 # hold numbers: an int array, or a float array except with mode => 'fast'
 # (both are converted before the run). Other arrays, rows that are not
-# arrays and undefined elements go through Storable.
+# arrays and values the format would change go through Storable.
 my $INT_FORMAT = $Config::Config{ivsize} >= 8 ? 'q' : undef;
 
 sub _row_format ($self, $i) {
@@ -245,13 +245,17 @@ sub _pack_rows ($array, $format, $rank, $xs) {
     my @rows = @{$array}[@$xs];
     return \@rows unless $format && $rank <= 2;
     if ($rank == 1) {
-        return _numbers(\@rows) ? \pack("$format*", @rows) : \@rows;
+        return _packable($format, \@rows) ? \pack("$format*", @rows) : \@rows;
     }
-    return \@rows if grep { ref($_) ne 'ARRAY' || !_numbers($_) } @rows;
+    return \@rows if grep { ref($_) ne 'ARRAY' || !_packable($format, $_) } @rows;
     return \join('', map { pack 'N/a*', pack "$format*", @$_ } @rows);
 }
 
-sub _numbers ($values) {
+# Every value is a number that $format keeps exactly. An int array can hold
+# inf, nan or a float beyond 64 bits (int() of a float keeps them), which
+# 'q' refuses or clamps; 'd' keeps every number.
+sub _packable ($format, $values) {
+    return !grep { !defined || ref($_) || !(abs($_) < 9e18) } @$values if $format eq 'q';
     return !grep { !defined || ref($_) } @$values;
 }
 

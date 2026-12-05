@@ -46,6 +46,11 @@ for my $case (
     [ 'double',        [ out => 'd' ], 'my ($x, $y) = thread_index(); $out->[$x][$y] = $x / 7 + $y;' ],
     [ 'float in fast mode',   [ out => 'f' ], 'my ($x, $y) = thread_index(); $out->[$x][$y] = $x / 7 + $y;', 'fast' ],
     [ 'conditional int rows', [ out => 'i' ], 'my ($x, $y) = thread_index(); $out->[$x][$y] = $x if $y % 2;' ],
+    [
+        'int holding inf and floats beyond 64 bits',
+        [ out => 'i' ],
+        'my ($x, $y) = thread_index(); $out->[$x][$y] = $x == 0 ? 1.0 / 0.0 : $x == 1 ? 1e20 : $y;'
+    ],
     )
 {
     my ($name, $argument, $source, $mode) = @$case;
