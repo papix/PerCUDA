@@ -1,4 +1,4 @@
-# Usage: perl examples/benchmark.pl [gpu|perl] [n]
+# Usage: perl eg/benchmark.pl [gpu|perl] [n]
 # Times n x n matrix multiplication (the experiment of Table 1 in the paper).
 use v5.40;
 use FindBin;
@@ -6,9 +6,8 @@ use lib "$FindBin::Bin/../lib";
 use Time::HiRes qw(time);
 use PerCUDA     qw(configure runner);
 
-my ($engine, $n) = @ARGV;
-$engine //= 'gpu';
-$n      //= 1024;
+my ($engine, $n) = @ARGV;    # engine omitted: the GPU when available
+$n //= 1024;
 
 # n is an int (a loop bound); the arrays are float.
 sub matmul : GPU ($a, $b, $c, $n) {
@@ -35,7 +34,7 @@ my $b = [
     } 0 .. $n - 1
 ];
 
-for my $round (1 .. ($engine eq 'gpu' ? 3 : 1)) {
+for my $round (1 .. (runner(\&matmul)->engine eq 'gpu' ? 3 : 1)) {
     my $start = time;
     my $c     = matmul($a, $b, [], $n);
     printf "engine=%s n=%d round=%d: %.4fs (c[1][2]=%s)\n", runner(\&matmul)->engine, $n, $round,

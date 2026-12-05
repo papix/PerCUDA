@@ -1,4 +1,4 @@
-# Usage: perl examples/mandelbrot.pl [gpu|perl] [width] [max_iterations] > mandelbrot.pgm
+# Usage: perl eg/mandelbrot.pl [gpu|perl] [width] [max_iterations] > mandelbrot.pgm
 use v5.40;
 use FindBin;
 use lib "$FindBin::Bin/../lib";
