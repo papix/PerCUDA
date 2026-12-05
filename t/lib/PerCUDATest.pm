@@ -6,7 +6,9 @@ use PerCUDA::Engine::GPU;
 
 our @EXPORT = qw(gpu_available both_engines ndarray_engines);
 
-my $CACHE = File::Temp->newdir;
+# Test2 seeds srand with the date, so File::Temp's random names repeat in
+# every test of a day; the process id keeps them apart.
+my $CACHE = File::Temp->newdir("percuda-test-$$-XXXXXXXX", TMPDIR => 1);
 $ENV{PERCUDA_CACHE_DIR} = "$CACHE";
 
 sub gpu_available () {

@@ -215,8 +215,8 @@ sub _stmt ($self, $s, $level) {
             . $self->_cast('i', $s->{from}) . ";\n"
             . "${i1}int $hi = "
             . $self->_cast('i', $s->{to}) . ";\n"
-            . "${i1}for (int $it = $lo; $it <= $hi; $it++) {\n"
-            . "${i2}$CTYPE{$s->{sym}{type}} $s->{sym}{cname} = $it;\n" . "$i2"
+            . "${i1}for (long long $it = $lo; $it <= $hi; $it++) {\n"    # 64 bits: A .. 2147483647 ends
+            . "${i2}$CTYPE{$s->{sym}{type}} $s->{sym}{cname} = (int)$it;\n" . "$i2"
             . $self->_block($s->{body}, $level + 2) . "\n"
             . "$i1}\n$ind}\n";
     }

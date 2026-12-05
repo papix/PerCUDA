@@ -77,6 +77,7 @@ sub _tokenize ($self, $src) {
             push @tokens, { type => 'var', value => $1, line => $line };
         }
         elsif ($src =~ /\G(0[xX][0-9A-Fa-f_]+|0[bB][01_]+)/gc) {
+            no warnings 'portable';    # beyond 32 bits is an error below
             push @tokens,
                 { type => 'num', value => _int_literal(oct($1 =~ tr/_//dr), $1, $line), float => 0, line => $line };
         }

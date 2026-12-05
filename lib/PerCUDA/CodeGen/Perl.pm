@@ -292,8 +292,8 @@ sub _bool ($self, $e) {
 sub _expr ($self, $e) {
     my $an = $self->{an};
     my $t  = $e->{t};
-    return $self->_num($e)      if $t eq 'num';
-    return "\$$e->{sym}{cname}" if $t eq 'var';
+    return $self->_num($e) if $t eq 'num';
+    return $e->{sym}{code} // "\$$e->{sym}{cname}" if $t eq 'var';    # code: a place (see _once)
     if ($t eq 'elem') {
         if ($self->{check}) {    # a reference to the element, after checking every index
             my @names  = @{ $an->thread_names };
@@ -358,7 +358,7 @@ sub _expr ($self, $e) {
         return $self->_once(
             $e->{lhs},
             sub ($place) {
-                my $var = { t => 'var', sym => { cname => $place =~ s/\A\$//r, type => $type } };
+                my $var = { t => 'var', sym => { code => $place, type => $type } };
                 my $bin = { t => 'bin', op  => ($op =~ s/=\z//r), l => $var, r => $e->{rhs} };
                 return "($place = " . $self->_cast($type, $bin) . ')';
             }

@@ -120,6 +120,13 @@ my @CASES = (
         expect => [ $INF, 0 ],
     },
     {
+        name   => 'a foreach range up to 2147483647 ends',
+        source =>
+            'my $x = thread_index(); my $s = 0; for my $i (2147483646 .. 2147483647) { $s += 1; } $out->[$x] = $s;',
+        in     => [0],
+        expect => [2],
+    },
+    {
         name   => 'a loop up to 2147483647 wraps around as on the GPU',
         source => 'my $x = thread_index(); my $s = 0;'
             . ' for (my $i = 2147483646; $i <= 2147483647; $i++) { $s++; last if $s > 5; } $out->[$x] = $s;',
@@ -136,6 +143,24 @@ for my $case (@CASES) {
         }
     };
 }
+
+subtest 'compound assignments to elements of a written 2-D array' => sub {
+    for my $engine (both_engines()) {
+        for my $mode (qw(compat exact fast)) {
+            my $r = PerCUDA->new(
+                engine   => $engine,
+                mode     => $mode,
+                argument => [ out => 'f', m => 'i' ],
+                returns  => [ 'out', 'm' ],
+                source   => 'my ($i, $j) = thread_index(); $out->[$i][$j] += 0.25; $out->[$i][$j] *= 2;'
+                    . ' $m->[$i][$j] <<= 3; $m->[$i][$j] -= $j;',
+            );
+            my ($out, $m) = $r->run([ [ 1, 1, 1 ], [ 1, 1, 1 ] ], [ [ 1, 1, 1 ], [ 1, 1, 1 ] ]);
+            is $out, [ ([ (2.5) x 3 ]) x 2 ], "$engine $mode: float";
+            is $m,   [ ([ 8, 7, 6 ]) x 2 ],   "$engine $mode: int";
+        }
+    }
+};
 
 subtest 'scalar arguments convert as array elements do' => sub {
     for my $engine (both_engines()) {
@@ -156,10 +181,14 @@ subtest 'rejected literals and expressions' => sub {
     my sub fails ($source) {
         return dies { PerCUDA->new(engine => 'perl', argument => [ out => 'i' ], size => [1], source => $source) };
     }
-    like fails('my $x = thread_index(); $out->[$x] = 4294967296;'),   qr/does not fit in 32 bits/, '2**32';
-    like fails('my $x = thread_index(); $out->[$x] = 09;'),           qr/illegal octal digit/,     'octal 09';
-    like fails('my $x = thread_index(); $out->[$x] = 1 < $x < 3;'),   qr/chained comparisons/,     'a < b < c';
-    like fails('my $x = thread_index(); $out->[$x] = 1 == $x == 1;'), qr/chained comparisons/,     'a == b == c';
+    like fails('my $x = thread_index(); $out->[$x] = 4294967296;'), qr/does not fit in 32 bits/, '2**32';
+    my @warnings;
+    local $SIG{__WARN__} = sub { push @warnings, @_ };
+    like fails('my $x = thread_index(); $out->[$x] = 0x1_0000_0000;'), qr/does not fit in 32 bits/, 'hex 2**32';
+    is \@warnings, [], 'without a portability warning';
+    like fails('my $x = thread_index(); $out->[$x] = 09;'),           qr/illegal octal digit/, 'octal 09';
+    like fails('my $x = thread_index(); $out->[$x] = 1 < $x < 3;'),   qr/chained comparisons/, 'a < b < c';
+    like fails('my $x = thread_index(); $out->[$x] = 1 == $x == 1;'), qr/chained comparisons/, 'a == b == c';
     ok lives {
         PerCUDA->new(
             engine   => 'perl',
