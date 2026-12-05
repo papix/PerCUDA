@@ -540,7 +540,7 @@ Others:
     perl eg/mandelbrot.pl [gpu|perl] [width] [max_iterations] > mandelbrot.pgm
     perl eg/benchmark.pl [gpu|perl] [n]
     perl eg/pi.pl [gpu|perl] [samples] [seed]       # Monte Carlo: random() and sum
-    perl author/bench-life.pl [--size N] [--steps N] [--perl-processes N|max] [perl|nested|ndarray|device ...]
+    perl author/bench-life.pl [--size N] [--steps N] [--perl-processes N|max] [nested|ndarray|device|perl ...]
     perl author/bench-math.pl [--size N] [--perl-size N] [--runs N]    # every mode
 
 # DEPENDENCIES
