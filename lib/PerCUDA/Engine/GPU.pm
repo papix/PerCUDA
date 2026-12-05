@@ -131,21 +131,28 @@ sub _launch ($self, $slot, $name, $args, $config) {
         shared => $config->[6] // 0,
         args   => $args,
     );
-    my $kernel = sub { ($slot->{kernels}{$name} //= $slot->{program}->kernel($name))->launch(%launch) };
-    return $kernel->() unless $slot->{from_cache};
+    my $lookup = sub { $slot->{kernels}{$name} //= $slot->{program}->kernel($name) };
+    return $lookup->()->launch(%launch) unless $slot->{from_cache} && !$slot->{used}{$name};
 
     # The driver loads a cached image on its first use, so a broken cache
-    # entry fails here, with whichever error the damage causes (an invalid
-    # image, or even out of memory when looking up the kernel): compile again
-    # and retry once.
-    my $ok  = eval { $kernel->(); 1 };
-    my $err = $@;
-    $slot->{from_cache} = 0;
+    # entry fails at the first lookup of a kernel or at its first launch. A
+    # failed lookup (the module did not load; the error may be anything, even
+    # out of memory) or an error that names a bad image is repaired by
+    # compiling again and retrying once. Any other launch error is the
+    # launch's own and is rethrown unchanged. Every kernel name is checked
+    # once, not only the first of its program.
+    my $bad_image =
+        qr/\ACUDA_ERROR_(?:INVALID_IMAGE|INVALID_PTX|INVALID_SOURCE|NO_BINARY_FOR_GPU|UNSUPPORTED_PTX_VERSION)\z/;
+    my $phase = 'lookup';
+    my $ok    = eval { my $k = $lookup->(); $phase = 'launch'; $k->launch(%launch); 1 };
+    my $err   = $@;
+    $slot->{used}{$name} = 1;
     return if $ok;
     die $err unless blessed $err && $err->isa('CUDA::DriverAPI::Error');
+    die $err unless $phase eq 'lookup' || $err->name =~ $bad_image;
     $slot->{program} = $self->{compiler}->compile($slot->{source});
     $slot->{kernels} = {};
-    $kernel->();
+    $lookup->()->launch(%launch);
     return;
 }
 
