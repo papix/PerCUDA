@@ -185,21 +185,34 @@ sub _run_parallel ($self, $call, $layout, $results) {
             @children = ();
         }
     }
+
+    # A worker must never leave this block other than through _exit: an
+    # exception would carry on in the caller's code as a second parent.
     if (@mine) {
-        my %mine = map { $_ => 1 } @mine;
-        close $_->{reader} for @workers;
-        close $workers[$_]{writer} for grep { !$mine{$_} } 0 .. $#workers;
-        for my $worker (@workers[@mine]) {
-            my $xs      = $worker->{xs};
-            my $message = eval {
-                $self->{code}->(@$call, @{ $layout->{grid} }, $xs);
-                Storable::freeze([ map { _pack_rows(@$_, $xs) } @outputs ]);
-            } // Storable::freeze(\"$@");
-            binmode $worker->{writer};
-            print { $worker->{writer} } $message;
-            close $worker->{writer};
+        try {
+            my %mine = map { $_ => 1 } @mine;
+            close $_->{reader} for @workers;
+            close $workers[$_]{writer} for grep { !$mine{$_} } 0 .. $#workers;
+            for my $worker (@workers[@mine]) {
+                my $xs = $worker->{xs};
+                my $message;
+                try {
+                    $self->{code}->(@$call, @{ $layout->{grid} }, $xs);
+                    $message = Storable::freeze([ map { _pack_rows(@$_, $xs) } @outputs ]);
+                }
+                catch ($e) {
+                    $message = Storable::freeze(\"$e");
+                }
+                binmode $worker->{writer};
+                print { $worker->{writer} } $message;
+                close $worker->{writer};
+            }
+            waitpid $_, 0 for @children;
         }
-        waitpid $_, 0 for @children;
+        catch ($e) {
+
+            # nothing to report to: the parent sees the missing message
+        }
         POSIX::_exit(0);    # skip END blocks and destructors of the parent's objects
     }
     close $_->{writer} for @workers;

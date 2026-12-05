@@ -86,6 +86,16 @@ is
     ],
     'an overwritten output ignores what it held';
 
+# A worker that dies outside the kernel (here while sending its rows, and
+# again while sending the error) still leaves through _exit: it must not go
+# on running this test as a second process.
+{
+    no warnings 'redefine';
+    local *Storable::freeze = sub { die "cannot freeze\n" };
+    like dies { runner($kernel, perl_processes => 2)->run($in, []) }, qr/a worker process exited unexpectedly/,
+        'a worker failing outside the kernel is reported';
+}
+
 subtest 'number of CPUs' => sub {
     my sub cpus (%files) {
         my $root = File::Temp->newdir;
