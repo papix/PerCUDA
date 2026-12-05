@@ -1005,7 +1005,10 @@ Perl.
 
 Integer literals are 32-bit integers: from 2**31 to 2**32 - 1 (e.g. C<0xFFFFFFFF>
 for a hash constant) they wrap around to negative values, and larger ones are
-an error. A leading zero means octal, as in Perl. Chained comparisons
+an error. This holds even where the literal is used as a float: C<$x / 2147483648>
+divides by -2147483648, flipping the sign. Write C<2147483648.0> (a decimal
+point or an exponent makes a float literal) to get the number itself.
+A leading zero means octal, as in Perl. Chained comparisons
 (C<< $a < $b < $c >>, which Perl evaluates as C<< $a < $b && $b < $c >>) are
 rejected; join them with C<&&>.
 
@@ -1055,7 +1058,9 @@ cannot be reproduced elsewhere), and perl its own, about 1 ulp apart.
 =back
 
 With C<< mode => 'fast' >>, the perl engine skips the single precision
-rounding, the 32-bit wrap and the saturating conversions.
+rounding, the 32-bit wrap and the saturating float to int conversions (the
+GPU always saturates), so nan, inf and out of range values convert differently
+there; loop bounds of C<foreach> and C<check> indices are still saturated.
 
 Remaining differences:
 

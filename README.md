@@ -463,7 +463,10 @@ Perl.
 
 Integer literals are 32-bit integers: from 2\*\*31 to 2\*\*32 - 1 (e.g. `0xFFFFFFFF`
 for a hash constant) they wrap around to negative values, and larger ones are
-an error. A leading zero means octal, as in Perl. Chained comparisons
+an error. This holds even where the literal is used as a float: `$x / 2147483648`
+divides by -2147483648, flipping the sign. Write `2147483648.0` (a decimal
+point or an exponent makes a float literal) to get the number itself.
+A leading zero means octal, as in Perl. Chained comparisons
 (`$a < $b < $c`, which Perl evaluates as `$a < $b && $b < $c`) are
 rejected; join them with `&&`.
 
@@ -501,7 +504,9 @@ GPU uses CUDA's functions (`expf` relies on a hardware approximation that
 cannot be reproduced elsewhere), and perl its own, about 1 ulp apart.
 
 With `mode => 'fast'`, the perl engine skips the single precision
-rounding, the 32-bit wrap and the saturating conversions.
+rounding, the 32-bit wrap and the saturating float to int conversions (the
+GPU always saturates), so nan, inf and out of range values convert differently
+there; loop bounds of `foreach` and `check` indices are still saturated.
 
 Remaining differences:
 
