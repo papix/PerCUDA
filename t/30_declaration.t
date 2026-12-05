@@ -61,7 +61,14 @@ sub colons_and_arguments : GPU(float, float) : lvalue ($in, $out) {
     $out->[$i] = $in->[$i] * 8;
 }
 
+sub name_on_its_own_line
+    : GPU ($in, $out) {
+    my $i = thread_index();
+    $out->[$i] = $in->[$i] * 9;
+}
+
 subtest 'comments and attributes' => sub {
+    is name_on_its_own_line([ 1, 2 ], []), [ 9, 18 ], 'the name on the line after sub';
     my %expected = (
         comment_after_signature   => 2,
         comments_between_parts    => 3,
@@ -171,6 +178,9 @@ SRC
     ($names) = PerCUDA::Kernel::extract_sub("my \$f = sub\n(\$x, \$y)\n{ 1 }\n", undef, 2);
     is $names, [qw(x y)], 'anonymous sub with its signature on the next line';
 
+    ($names) = PerCUDA::Kernel::extract_sub("sub\nk\n(\$x, \$y) { 1 }\n", 'k', 3);
+    is $names, [qw(x y)], 'name on the line after sub';
+
     like dies { PerCUDA::Kernel::extract_sub("sub k :GPU ; { 1 }\n", 'k', 1) }, qr/cannot parse the declaration/,
         'garbage is still refused';
 };
@@ -180,6 +190,27 @@ subtest 'parse_attribute with comments' => sub {
     is [ PerCUDA::Kernel::parse_attribute("# only a comment") ], [ [], {} ], 'only a comment';
     is [ PerCUDA::Kernel::parse_attribute("float, # a\n { check => 1 } # b\n") ],
         [ ['f'], { check => 1 } ], 'before and after the options';
+};
+
+subtest 'a lexical sub is refused' => sub {
+    my $declaration = <<'PERL';
+package LexicalKernels;
+use v5.40;
+use PerCUDA { engine => 'perl' };
+my sub lexical_kernel : GPU ($in, $out) {
+    my $i = thread_index();
+    $out->[$i] = $in->[$i];
+}
+1;
+PERL
+    my $error;
+    {
+        local $@;
+        eval "#line 1 \"declaration.pl\"\n$declaration" or $error = $@;
+    }
+    like $error, qr/:GPU needs a package sub, but 'lexical_kernel' is a lexical sub .* at declaration\.pl line [4-7]/,
+        'croaks at the declaration';
+    ok !defined &LexicalKernels::lexical_kernel, 'and installs nothing in the package';
 };
 
 done_testing;

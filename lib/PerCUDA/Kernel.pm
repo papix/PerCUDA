@@ -107,12 +107,29 @@ sub extract_sub ($text, $name, $line) {
     # signature, an attribute or its block (possibly on the next line).
     my $decl  = defined $name ? qr/\bsub\s+(?:\w*::)*\Q$name\E\b/ : qr/\bsub\b(?=\s*(?:[(:{]|\z))/;
     my @lines = split /^/, $text;
+
+    # Searched in the whole text without comments ($#array is not one),
+    # because the declaration may span lines ("sub\nname"); each match is
+    # attributed to the line of its "sub".
+    my @stripped = map { s{(?<![\$\@])#.*}{}r } @lines;
+    my $code     = join '', @stripped;
+    my @start;    # offset of the start of each line
+    my $offset = 0;
+    for my $l (@stripped) { push @start, $offset; $offset += length $l }
+    my @counts;
+    while ($code =~ /$decl/g) {
+        my $at = $-[0];
+        my ($lo, $hi) = (0, $#start);    # the last line starting at or before $at
+        while ($lo < $hi) {
+            my $mid = ($lo + $hi + 1) >> 1;
+            if   ($start[$mid] <= $at) { $lo = $mid }
+            else                       { $hi = $mid - 1 }
+        }
+        $counts[$lo]++;
+    }
     my $from;
     for (my $i = $line - 1; $i >= 0; $i--) {
-        next unless $i <= $#lines;
-        my $code = $lines[$i] =~ s{(?<![\$\@])#.*}{}sr;    # not in a comment ($#array is not one)
-        my $count = () = $code =~ /$decl/g;
-        next unless $count;
+        my $count = $counts[$i] or next;
 
         # The source tells subs apart by line only: two anonymous subs on one
         # line would be indistinguishable.
@@ -212,6 +229,8 @@ sub _install ($pkg, $cv, $attribute) {
     my ($types, $options) = parse_attribute($attribute, $pkg);
     my $name = B::svref_2object($cv)->GV->NAME;
     Carp::croak('PerCUDA: :GPU needs a named sub') if $name eq '__ANON__';
+    Carp::croak("PerCUDA: :GPU needs a package sub, but '$name' is a lexical sub (my sub or state sub)")
+        if B::svref_2object($cv)->CvFLAGS & B::CVf_LEXICAL();
     my ($names, $body, $package) = __PACKAGE__->source_of($cv);
     $SOURCE{ 0 + $cv } = [ $names, $body, $package ];
     my %args = (%$options, source => $cv);
@@ -292,6 +311,7 @@ sub configure ($class, $package, @options) {
 my %DEFAULT_CONTEXT;
 
 sub package_context ($class, $package) {
+    local $@;    # loading a module must not clobber the caller's $@
     require PerCUDA::Context;
     return $CONFIG{$package} // ($DEFAULT_CONTEXT{$package} //= PerCUDA::Context->new);
 }
