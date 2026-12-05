@@ -197,7 +197,12 @@ is PerCUDA->new(
 )->run([0]), [6], 'without thread_index the size list gives the dimensions';
 
 # Removed options say what replaces them, whatever the entry point.
-for my $case ([ dim => 2, qr/dim is not an option/ ], [ retval => [], qr/retval is now called returns/ ]) {
+for my $case (
+    [ dim       => 2,  qr/dim is not an option/ ],
+    [ retval    => [], qr/retval is now called returns/ ],
+    [ perl_jobs => 2,  qr/perl_jobs is now called perl_processes/ ],
+    )
+{
     my ($key, $value, $error) = @$case;
     like dies { PerCUDA->new(engine => 'perl', $key => $value, argument => [ out => 'int' ], source => '1;') },
         $error, "new: $key";

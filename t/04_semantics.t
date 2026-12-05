@@ -78,6 +78,16 @@ $out->[$x] = $v ** 3 + 2 ** 10 + abs($v) + sqrt abs $v + 1 + (0.5 * $v) ** 2 + 2
 K
     },
     {
+        name     => 'int sums that overflow, modulus by the grid size',
+        argument => [ in => 'i', out => 'i' ],
+        source   => <<'K',
+my $x = thread_index();
+my $n = grid_size();
+my $v = $in->[$x] * 43000000;
+$out->[$x] = $v + $v + $v - $x + 2147483647 - -2147483648 + ($v - $n) % $n + ($x - 3) % $n;
+K
+    },
+    {
         name     => 'double precision',
         argument => [ in => 'd', out => 'd' ],
         source   => <<'K',

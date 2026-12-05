@@ -120,12 +120,16 @@ Framework for Perl" (Fukumoto and Ishiura, IEICE Technical Report, 2014) and
         compute them with PerCUDA's own implementation ([PerCUDA::Math](https://metacpan.org/pod/PerCUDA%3A%3AMath)), accurate to
         a few ulp. Kernels using them run slower on the GPU (about 1.4 times in single
         and 2.7 times in double precision for a kernel made of little else).
-    - `perl_jobs`: number of processes for the perl engine, or `auto` for
-    one per CPU (default 1). The rows of the grid (the first value of
+    - `perl_processes`: number of processes for the perl engine, or `max` for
+    one per CPU the process may use (default 1); on Linux, `max` follows the
+    CPUs the process may run on (as set by `taskset`) and a container's CPU
+    limit. The rows of the grid (the first value of
     `thread_index()`) are dealt out to forked processes, which send back their
     rows of the arrays in `returns`; results are the same as with one process. Only
     kernels whose stores all use that value, unchanged, as the first index are
-    split; others run in one process.
+    split; others run in one process. Forking and sending the rows back take
+    time, so quick kernels, and kernels that do little per element of large
+    arrays, run slower than in one process.
     - `check`: true to check every array index (default off). An index out
     of range on either engine makes `run` die with the array, the dimension, the
     index, the valid range, the kernel line and the thread (by the names
@@ -334,7 +338,7 @@ them, in order, in the `:GPU` attribute:
 
 The `:GPU` attribute takes the types, if any, then a hash of the options of
 `new`, written as for `new` (`argument`, `size`, `returns`,
-`constant`, `precision`, `mode`, `engine`, `check`, `perl_jobs`,
+`constant`, `precision`, `mode`, `engine`, `check`, `perl_processes`,
 `cache_dir` and `device`), like a function signature followed by keyword
 arguments in Numba's `@cuda.jit`:
 
@@ -497,14 +501,14 @@ On a GeForce RTX 4070 SUPER with a Core i7-14700F, a 1024 x 1024 single
 precision matrix multiplication (`eg/benchmark.pl`) takes per `run` on the
 GPU about 20 ms with nested arrays (13 ms when the output array is reused),
 most of it converting the Perl arrays, and 2.2 ms with ndarrays, close to
-hand-written CUDA. The perl engine takes 17 s with `perl_jobs => 'auto'`
+hand-written CUDA. The perl engine takes 17 s with `perl_processes => 'max'`
 (11 s with `mode => 'fast'`).
 
 Repeated runs on the same data gain the most from device arrays. For
 Conway's Game of Life on a 1024 x 1024 board (`author/bench-life.pl`), a
 step takes 7.5 ms with nested arrays, 0.95 ms with ndarrays and 0.08 ms with
-device arrays (`$runner->array`); the perl engine takes 325 ms with
-`perl_jobs => 'auto'`.
+device arrays (`$runner->array`); the perl engine takes 250 ms with
+`perl_processes => 'max'`.
 
 The GPU engine skips work it can prove unnecessary: an output that every
 thread overwrites (`$out->[$i][$j] = ...` with `thread_index()`'s

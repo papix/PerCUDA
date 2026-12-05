@@ -39,13 +39,6 @@ sub generate ($self) {
         $value = $self->_round('f', $value) if $arg->{type} eq 'f';
         $out .= "    my \$v_$arg->{name} = $value;\n";
     }
-    my $level = 1;
-    for my $i (0 .. $#axes) {
-        my $label = $i == $#axes ? 'PERCUDA_THREAD: ' : '';
-        my $range = "0 .. \$percuda_size_$axes[$i] - 1";
-        $range = "\$percuda_xs ? \@\$percuda_xs : ($range)" if $i == 0;
-        $out .= _ind($level++) . "${label}for my \$percuda_$axes[$i] ($range) {\n";
-    }
 
     # A kernel that assigns its thread index or grid size variables gets its
     # own copies, as each GPU thread has (the loops must not see the change).
@@ -57,10 +50,71 @@ sub generate ($self) {
             $moved{ $n->{sym}{cname} } = 1 if $n->{t} eq 'var' && $n->{sym}{index} && $assigned->{ refaddr $n->{sym} };
         }
     );
-    $out .= _ind($level) . "my \$$_ = \$$_;\n" for sort keys %moved;
-    $out .= join '', map { $self->_stmt($_, $level) } @{ $an->ast->{body} };
+    $self->{moved}   = \%moved;
+    $self->{rows}    = [];    # per axis: the arrays whose row is looked up in its loop
+    $self->{written} = { map { $_->{name} => $_->{written} } @{ $an->args } };
+
+    my $inner = @axes + 1;
+    my $body  = join '', map { _ind($inner) . "my \$$_ = \$$_;\n" } sort keys %moved;
+    $body .= join '', map { $self->_stmt($_, $inner) } @{ $an->ast->{body} };
+
+    my $level = 1;
+    for my $i (0 .. $#axes) {
+        my $label = $i == $#axes ? 'PERCUDA_THREAD: ' : '';
+        my $range = "0 .. \$percuda_size_$axes[$i] - 1";
+        $range = "\$percuda_xs ? \@\$percuda_xs : ($range)" if $i == 0;
+        $out .= _ind($level++) . "${label}for my \$percuda_$axes[$i] ($range) {\n";
+        for my $name (@{ $self->{rows}[$i] // [] }) {
+            my $index = "[\$percuda_$axes[$i]]";
+            my $row =
+                 !$self->{written}{$name} ? ($i ? _row_name($name, $i) : "\$v_$name") . "->$index // []"
+                : $i ? 'defined ' . _row_name($name, $i) . ' ? ' . _row_name($name, $i) . "->$index : undef"
+                :      "\$v_$name\->$index";
+            $out .= _ind($level) . 'my ' . _row_name($name, $i + 1) . " = $row;\n";
+        }
+    }
+    $out .= $body;
     $out .= _ind(--$level) . "}\n" for @axes;
     return $out . "    return;\n}\n";
+}
+
+# The rows an element access reaches through the leading thread indices
+# ($a->[$x][$y][$k] after my ($x, $y) = thread_index()) stay the same for the
+# whole thread, so they are looked up once, in the loops over the thread
+# index, instead of at every access. The last index is never hoisted, nor an
+# index variable the kernel assigns. In an array the kernel only reads, an
+# empty row stands in for a missing one, which leaves the array untouched.
+# In an array the kernel writes, a missing row is created at the first access
+# that runs (_row), as the nested access would, so that a thread that never
+# touches the array (e.g. outside its bounds) does not grow it.
+# Returns the number of hoisted indices.
+sub _hoisted ($self, $e) {
+    return 0 if $self->{check};
+    my @axes = $self->{an}->axes;
+    my $idx  = $e->{idx};
+    my $n    = 0;
+    while ($n < $#$idx && $n < @axes) {
+        my $i = $idx->[$n];
+        last unless $i->{t} eq 'var' && $i->{sym}{index} && $i->{sym}{cname} eq "percuda_$axes[$n]";
+        last if $self->{moved}{"percuda_$axes[$n]"};
+        $n++;
+    }
+    for my $axis (0 .. $n - 1) {
+        my $rows = $self->{rows}[$axis] //= [];
+        push @$rows, $e->{name} unless grep { $_ eq $e->{name} } @$rows;
+    }
+    return $n;
+}
+
+sub _row_name ($name, $depth) { return "\$percuda_r${depth}_$name" }
+
+# The row at $depth for an access: the hoisted one, or for an array the
+# kernel writes, the one created when it is missing.
+sub _row ($self, $name, $depth) {
+    return _row_name($name, $depth) unless $self->{written}{$name};
+    my @axes  = $self->{an}->axes;
+    my $outer = $depth > 1 ? $self->_row($name, $depth - 1) : "\$v_$name";
+    return '(' . _row_name($name, $depth) . " //= $outer\->[\$percuda_$axes[$depth - 1]] //= [])";
 }
 
 sub _ind ($level) { return '    ' x $level }
@@ -205,10 +259,16 @@ sub _expr ($self, $e) {
                 . ", [$thread], "
                 . join(', ', map { $self->_expr($_) } @{ $e->{idx} }) . ') }';
         }
-        return "\$v_$e->{name}" . join('', map { '->[' . $self->_expr($_) . ']' } @{ $e->{idx} });
+        my $hoisted = $self->_hoisted($e);
+        my @idx     = @{ $e->{idx} };
+        return ($hoisted ? $self->_row($e->{name}, $hoisted) : "\$v_$e->{name}")
+            . join('', map { '->[' . $self->_expr($_) . ']' } @idx[ $hoisted .. $#idx ]);
     }
     if ($t eq 'un') {
         my $inner = $self->_expr($e->{e});
+        if ($e->{op} eq '-' && $e->{e}{t} eq 'num' && !$e->{e}{float} && $e->{e}{value} <= 2147483648) {
+            return sprintf '(%d)', -$e->{e}{value};    # a negative int literal needs no wrapping
+        }
         return $self->_round($an->type_of($e) eq 'i' ? 'i' : 'd', "(-$inner)") if $e->{op} eq '-';
         return '(' . $self->_bool($e->{e}) . ' ? 0 : 1)'                       if $e->{op} eq '!';
         return "PerCUDA::Runtime::bnot($inner)";
@@ -292,10 +352,12 @@ sub _expr ($self, $e) {
         # division and modulus by zero give inf/nan and 0 as on the GPU, instead of dying
         if ($op eq '%') {
             my ($l, $r) = ($self->_expr($e->{l}), $self->_expr($e->{r}));
+            return "($l % $r)" if $self->_grid_size($e->{r});    # never zero inside the loops
             return "PerCUDA::Runtime::mod($l, $r)" unless is_pure($e->{r});
             my $test = $an->type_of($e->{r}) eq 'i' ? $r : "int($r)";
             return "($test ? $l % $r : 0)";
         }
+        return $self->_round('i', $self->_int_sum($e)) if $type eq 'i' && ($op eq '+' || $op eq '-');
         my ($l, $r) = ($self->_cast($type, $e->{l}), $self->_cast($type, $e->{r}));
         if ($op eq '/') {
             my $code =
@@ -307,6 +369,30 @@ sub _expr ($self, $e) {
         return $self->_round($type, "($l $op $r)");
     }
     error("unsupported expression '$t'");
+}
+
+# An int sum or difference, wrapped once by the caller: wrapping at 32 bits
+# commutes with + and -, and a chain of 32-bit operands stays far within
+# perl's exact 64-bit integers, so the operands that are sums themselves are
+# left unwrapped.
+sub _int_sum ($self, $e) {
+    my @operands = map {
+               $_->{t} eq 'bin'
+            && ($_->{op} eq '+' || $_->{op} eq '-')
+            && $self->{an}->type_of($_) eq 'i'
+            ? $self->_int_sum($_)
+            : $self->_expr($_)
+    } @$e{qw(l r)};
+    return "($operands[0] $e->{op} $operands[1])";
+}
+
+# A grid size variable the kernel never assigns: at least 1 inside the loops.
+sub _grid_size ($self, $e) {
+    return
+           $e->{t} eq 'var'
+        && $e->{sym}{index}
+        && $e->{sym}{cname} =~ /\Apercuda_size_/
+        && !$self->{moved}{ $e->{sym}{cname} };
 }
 
 # Makes the result of an operation of $type what the GPU computes. In compat

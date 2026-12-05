@@ -86,8 +86,9 @@ K
 }
 
 like dies {
-    runner('perl', 'my ($x, $y) = thread_index(); $out->[$x][$y] = $in->[$x + 1][$y];', perl_jobs => 2)->run($grid, [])
-}, qr/index out of range/, 'perl_jobs: errors of worker processes are reported';
+    runner('perl', 'my ($x, $y) = thread_index(); $out->[$x][$y] = $in->[$x + 1][$y];', perl_processes => 2)
+        ->run($grid, [])
+}, qr/index out of range/, 'perl_processes: errors of worker processes are reported';
 
 like dies { runner('perl', 'my ($x, $y) = thread_index(); $out->[$x][$y] = $in->[$x + 1][$y];')->run($grid, []) },
     qr/at \Q${\__FILE__}\E line \d+/,

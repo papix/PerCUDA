@@ -74,14 +74,17 @@ Setup, commands, layout and style are in `CONTRIBUTING.md`; read it first.
 - `PerCUDA::Analyzer` proves which work can be skipped: `covered` arrays
   (never read, stored unconditionally by every thread into its own element)
   are not uploaded, and `writes_own_rows` kernels may be split across
-  `perl_jobs` processes. Keep those proofs conservative; `t/02_codegen.t` and
+  `perl_processes` processes. Keep those proofs conservative; `t/02_codegen.t` and
   `t/06_parity.t` hold the counterexamples.
 - `PerCUDA::Array` (device arrays) is used in place on both engines: no
   copies, no conversion, writes visible even outside `returns`, and `run`
   returns without waiting on the GPU. Engine code must check `device` in the
   layout before any nested-array or ndarray handling.
-- `perl_jobs` forks: children must leave with `POSIX::_exit` so that they run
+- `perl_processes` forks: children must leave with `POSIX::_exit` so that they run
   no END blocks or destructors (e.g. of the CUDA context) of the parent.
+  Workers fork each other as a tree (forking a large process is slow), each
+  waits for its own children, and the parent reads every pipe before waiting
+  (exits of large processes are slow too).
 - All runners for a device share one CUDA context, so a sticky kernel error
   breaks every runner in the process.
 - The driver loads code lazily: a broken cache entry loads fine and fails at

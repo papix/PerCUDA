@@ -89,8 +89,8 @@ subtest 'mixed with nested arrays, and written device arrays outside returns' =>
     }
 };
 
-subtest 'perl_jobs with device arrays' => sub {
-    my $r    = life('perl', perl_jobs => 3);
+subtest 'perl_processes with device arrays' => sub {
+    my $r    = life('perl', perl_processes => 3);
     my $cur  = $r->array($glider, type => 'i');
     my $next = $r->array(type => 'i', dims => [ 6, 8 ]);
     for (1 .. 12) { $r->run($cur, $next); ($cur, $next) = ($next, $cur) }
@@ -102,5 +102,21 @@ SKIP: {
     my $perl_array = life('perl')->array($glider, type => 'i');
     like dies { life('gpu')->run($perl_array, []) }, qr/belongs to the perl engine, not gpu/, 'engines do not mix';
 }
+
+subtest 'int32 converts like (I32)SvIV' => sub {
+    no warnings qw(uninitialized numeric);
+    my $inf = 9**9**9;
+    my sub reference ($v) { return unpack 'l', pack 'L', ($v != $v ? 0 : int $v) & 0xFFFFFFFF }
+    my @values = (
+        0, 1, -1, 3.7, -3.7, 2**31, 2**31 - 1, -2**31, -2**31 - 1, 2**32 + 5, -2**32 - 5, 2**53, 2**63, 2**64, -2**64,
+        1e20,  -1e20, 18446744073709551615, -9223372036854775808, 4294967295.9, -0.0,  1e-300,
+        undef, '',    '12abc',              'abc',                ' 7 ',        '1e3', '-17.9',
+        map { (rand() - 0.5) * 2**(rand() * 70) } 1 .. 1000
+    );
+    is [ PerCUDA::Data::int32(@values) ], [ map { reference($_) } @values ], 'finite values (the fast path)';
+    is [ PerCUDA::Data::int32(@values, $inf, -$inf, $inf / $inf) ],
+        [ map { reference($_) } @values, $inf, -$inf, $inf / $inf ],
+        'with inf and nan';
+};
 
 done_testing;

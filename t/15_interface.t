@@ -173,13 +173,13 @@ for my $engine (both_engines) {
             is scalar $named->run(n => 3), [ 3, 2, 1 ], "size => 'n' with an integer scalar";
 
             my $jobs = PerCUDA->new(
-                engine    => $engine,
-                perl_jobs => 2,
-                argument  => [ out => 'i', n => 'i' ],
-                size      => ['n'],
-                source    => 'my $x = thread_index(); $out->[$x] = $x * $x;',
+                engine         => $engine,
+                perl_processes => 2,
+                argument       => [ out => 'i', n => 'i' ],
+                size           => ['n'],
+                source         => 'my $x = thread_index(); $out->[$x] = $x * $x;',
             );
-            is scalar $jobs->run(n => 7), [ map { $_ * $_ } 0 .. 6 ], 'with perl_jobs';
+            is scalar $jobs->run(n => 7), [ map { $_ * $_ } 0 .. 6 ], 'with perl_processes';
         };
 
         subtest 'positional run with a non-finite first scalar' => sub {

@@ -38,6 +38,73 @@ subtest 'Perl' => sub {
     like $perl, qr/for \(; \(\$l\d+_j < \$v_n\); /,                  'loop that assigns its counter stays C style';
 };
 
+subtest 'Perl: work moved out of the inner loops' => sub {
+    my sub perl_source (%opt) {
+        return PerCUDA->new(
+            engine   => 'perl',
+            argument => [ a => 'i', out => 'i' ],
+            returns  => ['out'],
+            %opt,
+        )->perl_source;
+    }
+    my $perl = perl_source(source => <<'K');
+my ($x, $y, $z) = thread_index();
+my ($nx, $ny, $nz) = grid_size();
+my $s = 0;
+for my $k (-1 .. 1) { $s += $a->[$x][$y][($z + $k + $nz) % $nz]; }
+$out->[$x][$y][$z] = $s + $a->[$x][$z][$y];
+K
+    like $perl, qr/my \$percuda_r1_a = \$v_a->\[\$percuda_x\] \/\/ \[\];/,          'read-only row looked up per x';
+    like $perl, qr/my \$percuda_r2_a = \$percuda_r1_a->\[\$percuda_y\] \/\/ \[\];/, 'and per y';
+    like $perl, qr/my \$percuda_r2_out = defined \$percuda_r1_out \? \$percuda_r1_out->\[\$percuda_y\] : undef;/,
+        'rows of a written array are looked up without creating them';
+    like $perl,
+        qr/\(\$percuda_r2_out \/\/= \(\$percuda_r1_out \/\/= \$v_out->\[\$percuda_x\] \/\/= \[\]\)->\[\$percuda_y\] \/\/= \[\]\)->\[\$percuda_z\] = /,
+        'store through the row, created by the first access that runs';
+
+    # A thread that never touches a written array does not grow it.
+    my $guarded = PerCUDA->new(
+        engine   => 'perl',
+        argument => [ out => 'i', n => 'i' ],
+        returns  => ['out'],
+        size     => [ 6, 2 ],
+        source   => 'my ($x, $y) = thread_index(); $out->[$x][$y] = $x + $y if $x < $n;',
+    );
+    is scalar $guarded->run([ [ 9, 9 ], [ 9, 9 ], [ 9, 9 ] ], 3), [ [ 0, 1 ], [ 1, 2 ], [ 2, 3 ] ],
+        'rows beyond a bounds check are not created';
+    like $perl,   qr/\$percuda_r1_a->\[\$percuda_z\]->\[/, 'only the leading thread indices are hoisted';
+    unlike $perl, qr/\$v_a->\[\$percuda_x\]->/,            'no lookup of the row at each access';
+    like $perl,   qr/\(-1\) \.\. 1/,                       'negative int literal needs no wrapping';
+    like $perl,   qr/% \$percuda_size_z\)/,                'modulus by a grid size needs no zero test';
+    unlike $perl, qr/\$percuda_size_z \?/,                 'and no zero test';
+    is scalar(() = $perl =~ /4294967296/g), 3, 'one wrap per int sum chain (the index, $s and the store)';
+
+    unlike perl_source(check => 1, source => 'my ($x, $y) = thread_index(); $out->[$x][$y] = $a->[$x][$y];'),
+        qr/percuda_r1/, 'nothing is hoisted with check';
+    my $moved = perl_source(source => 'my ($x, $y) = thread_index(); $x = $x - 0; $out->[$x][$y] = $a->[$x][$y];');
+    unlike $moved, qr/percuda_r1/, 'nor when the kernel assigns the thread index';
+    unlike perl_source(source => 'my ($x, $y) = thread_index(); my ($n, $m) = grid_size(); $n = 0;'
+            . ' $out->[$x][$y] = $a->[$x][$y] % $n;'), qr/% \$percuda_size_x\)/,
+        'an assigned grid size keeps the zero test';
+
+    my $wrap = PerCUDA->new(
+        engine   => 'perl',
+        argument => [ in => 'i', out => 'i' ],
+        returns  => ['out'],
+        source   => 'my $x = thread_index(); my $v = $in->[$x];'
+            . ' $out->[$x] = $v + $v + $v - $x + 2147483647 - -2147483648 + ($v - 5) % 3;',
+    );
+    my sub i32 ($v) { return (($v + 2**31) % 2**32) - 2**31 }
+    my @in = (0, 1, -1, 2**31 - 1, -2**31, 1234567890, -987654321);
+    is $wrap->run([@in], []), [
+        map {
+            my $v = $in[$_];
+            i32(i32(3 * $v - $_ + 2**32 - 1) + i32($v - 5) % 3)
+        } 0 .. $#in
+        ],
+        'a chain of int sums wraps like 32-bit integers';
+};
+
 subtest 'write analysis' => sub {
     my sub analyze ($source) {
         my $ast = PerCUDA::Parser->new(source => 'my ($x, $y) = thread_index(); ' . $source)->parse;

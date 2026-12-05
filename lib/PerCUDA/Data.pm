@@ -10,8 +10,9 @@ our @EXPORT_OK =
 # Options that no longer exist, with what to do instead; every entry point
 # (new, :GPU options, context, configure) reports them the same way.
 my %REMOVED_OPTION = (
-    dim    => "dim is not an option; the kernel's my (\$x, ...) = thread_index() gives the dimensions",
-    retval => 'retval is now called returns',
+    dim       => "dim is not an option; the kernel's my (\$x, ...) = thread_index() gives the dimensions",
+    retval    => 'retval is now called returns',
+    perl_jobs => 'perl_jobs is now called perl_processes',
 );
 
 # The error message for a removed option, or undef.
@@ -74,6 +75,12 @@ sub copy_array ($ref, $rank) {
 # 1e20 and inf give -1, -1e20 and -inf 0), nan as 0.
 sub int32 (@values) {
     no warnings qw(uninitialized numeric);
+
+    # pack 'l' gives exactly this (through the same SvIV), much faster, but
+    # refuses inf and nan.
+    local $@;
+    my @int = eval { unpack 'l*', pack 'l*', @values };
+    return @int unless $@;
     return unpack 'l*', pack 'L*', map { ($_ != $_ ? 0 : int) & 0xFFFFFFFF } @values;
 }
 

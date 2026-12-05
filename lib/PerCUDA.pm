@@ -91,10 +91,10 @@ sub new ($class, %args) {
     Carp::croak("PerCUDA: precision must be 'single' or 'double'") unless $precision =~ /\A(?:single|double)\z/;
     my $mode = $args{mode} // 'compat';
     Carp::croak("PerCUDA: mode must be 'fast', 'compat' or 'exact'") unless $mode =~ /\A(?:fast|compat|exact)\z/;
-    my $perl_jobs = $args{perl_jobs} // 1;
-    Carp::croak("PerCUDA: perl_jobs must be a positive integer or 'auto'")
-        unless $perl_jobs =~ /\A(?:[1-9][0-9]*|auto)\z/;
-    $perl_jobs = _cpu_count() if $perl_jobs eq 'auto';
+    my $perl_processes = $args{perl_processes} // 1;
+    Carp::croak("PerCUDA: perl_processes must be a positive integer or 'max'")
+        unless $perl_processes =~ /\A(?:[1-9][0-9]*|max)\z/;
+    $perl_processes = _cpu_count() if $perl_processes eq 'max';
 
     my $ast       = PerCUDA::Parser->new(source => $source)->parse;
     my $constants = $args{constant} // {};
@@ -219,7 +219,7 @@ sub new ($class, %args) {
         precision => $precision,
         cache_dir => $args{cache_dir},
         )
-        : PerCUDA::Engine::Perl->new(%common, mode => $mode, jobs => $perl_jobs);
+        : PerCUDA::Engine::Perl->new(%common, mode => $mode, processes => $perl_processes);
     return $self;
 }
 
@@ -354,15 +354,79 @@ sub _used_as_scalar ($ast, $name) {
     return $used;
 }
 
-# Number of online CPUs (Linux /proc, BSD and macOS sysctl), or 1.
-sub _cpu_count () {
-    if (open my $fh, '<', '/proc/cpuinfo') {
-        my $count = grep { /^processor\s*:/ } <$fh>;
-        close $fh;
-        return $count if $count;
+# Number of CPUs this process may use, or 1: on Linux the CPUs it may run on
+# (taskset, cpusets), capped by a cgroup CPU quota (containers); elsewhere
+# every online CPU (BSD and macOS sysctl). $root prefixes the paths read, for
+# tests.
+sub _cpu_count ($root = '') {
+    my $count = _allowed_cpus("$root/proc/self/status") // _lines("$root/proc/cpuinfo", qr/^processor\s*:/);
+    if (!$count && $root eq '') {
+        my $sysctl = `sysctl -n hw.ncpu 2>/dev/null` // '';
+        $count = $1 if $sysctl =~ /\A([1-9][0-9]*)/;
     }
-    my $sysctl = `sysctl -n hw.ncpu 2>/dev/null` // '';
-    return $sysctl =~ /\A([1-9][0-9]*)/ ? $1 : 1;
+    $count ||= 1;
+    my $quota = _cgroup_quota($root);
+    return defined $quota && $quota < $count ? $quota : $count;
+}
+
+sub _read_file ($path) {
+    open my $fh, '<', $path or return undef;    ## no critic (ProhibitExplicitReturnUndef)
+    my $text = do { local $/; <$fh> };
+    close $fh;
+    return $text;
+}
+
+sub _lines ($path, $re) {
+    my $text = _read_file($path) // return 0;
+    return scalar grep { $_ =~ $re } split /\n/, $text;
+}
+
+# Cpus_allowed_list: 0-3,8,10-11
+sub _allowed_cpus ($path) {
+    my ($list) = (_read_file($path) // '') =~ /^Cpus_allowed_list:\s*(\S+)/m or return undef;    ## no critic (ProhibitExplicitReturnUndef)
+    my $count = 0;
+    for (split /,/, $list) {
+        my ($from, $to) = /\A(\d+)(?:-(\d+))?\z/ or return undef;    ## no critic (ProhibitExplicitReturnUndef)
+        $count += ($to // $from) - $from + 1;
+    }
+    return $count || undef;
+}
+
+# The tightest CPU quota (quota / period, rounded up) of the process's
+# cgroup and its ancestors: cpu.max in cgroup v2, cpu.cfs_quota_us and
+# cpu.cfs_period_us in cgroup v1. undef without a quota.
+sub _cgroup_quota ($root) {
+    my @limits;
+    for my $line (split /\n/, _read_file("$root/proc/self/cgroup") // '') {
+        my ($controllers, $path) = $line =~ /\A\d+:([^:]*):(.*)\z/ or next;
+        my @ancestors = _ancestors($path);
+        if ($controllers eq '') {    # v2
+            push @limits, map { _read_file("$root/sys/fs/cgroup$_/cpu.max") // '' } @ancestors;
+        }
+        elsif (grep { $_ eq 'cpu' } split /,/, $controllers) {    # v1, mounted by its name or as cpu
+            for my $dir (map { ("$root/sys/fs/cgroup/$controllers$_", "$root/sys/fs/cgroup/cpu$_") } @ancestors) {
+                my ($quota, $period) = map { _read_file("$dir/$_") // '' } qw(cpu.cfs_quota_us cpu.cfs_period_us);
+                push @limits, "$quota $period";
+            }
+        }
+    }
+    my $min;
+    for (@limits) {
+        my ($quota, $period) = /\A\s*(\d+)\s+(\d+)\s*\z/ or next;    # "max ..." or -1: no limit
+        next unless $period;
+        my $cpus = int(($quota + $period - 1) / $period) || 1;
+        $min = $cpus if !defined $min || $cpus < $min;
+    }
+    return $min;
+}
+
+# /a/b -> /a/b, /a, '' (the cgroup root)
+sub _ancestors ($path) {
+    $path =~ s{/+\z}{};
+    my @paths = ($path);
+    push @paths, $path while $path =~ s{/[^/]*\z}{} && length $path;
+    push @paths, '' unless $paths[-1] eq '';
+    return @paths;
 }
 
 sub cuda_source ($self) {
@@ -575,12 +639,16 @@ and 2.7 times in double precision for a kernel made of little else).
 
 =back
 
-=item C<perl_jobs>: number of processes for the perl engine, or C<auto> for
-one per CPU (default 1). The rows of the grid (the first value of
+=item C<perl_processes>: number of processes for the perl engine, or C<max> for
+one per CPU the process may use (default 1); on Linux, C<max> follows the
+CPUs the process may run on (as set by C<taskset>) and a container's CPU
+limit. The rows of the grid (the first value of
 C<thread_index()>) are dealt out to forked processes, which send back their
 rows of the arrays in C<returns>; results are the same as with one process. Only
 kernels whose stores all use that value, unchanged, as the first index are
-split; others run in one process.
+split; others run in one process. Forking and sending the rows back take
+time, so quick kernels, and kernels that do little per element of large
+arrays, run slower than in one process.
 
 =item C<check>: true to check every array index (default off). An index out
 of range on either engine makes C<run> die with the array, the dimension, the
@@ -803,7 +871,7 @@ them, in order, in the C<:GPU> attribute:
 
 The C<:GPU> attribute takes the types, if any, then a hash of the options of
 C<new>, written as for C<new> (C<argument>, C<size>, C<returns>,
-C<constant>, C<precision>, C<mode>, C<engine>, C<check>, C<perl_jobs>,
+C<constant>, C<precision>, C<mode>, C<engine>, C<check>, C<perl_processes>,
 C<cache_dir> and C<device>), like a function signature followed by keyword
 arguments in Numba's C<@cuda.jit>:
 
@@ -991,14 +1059,14 @@ On a GeForce RTX 4070 SUPER with a Core i7-14700F, a 1024 x 1024 single
 precision matrix multiplication (C<eg/benchmark.pl>) takes per C<run> on the
 GPU about 20 ms with nested arrays (13 ms when the output array is reused),
 most of it converting the Perl arrays, and 2.2 ms with ndarrays, close to
-hand-written CUDA. The perl engine takes 17 s with C<< perl_jobs => 'auto' >>
+hand-written CUDA. The perl engine takes 17 s with C<< perl_processes => 'max' >>
 (11 s with C<< mode => 'fast' >>).
 
 Repeated runs on the same data gain the most from device arrays. For
 Conway's Game of Life on a 1024 x 1024 board (C<author/bench-life.pl>), a
 step takes 7.5 ms with nested arrays, 0.95 ms with ndarrays and 0.08 ms with
-device arrays (C<< $runner->array >>); the perl engine takes 325 ms with
-C<< perl_jobs => 'auto' >>.
+device arrays (C<< $runner->array >>); the perl engine takes 250 ms with
+C<< perl_processes => 'max' >>.
 
 The GPU engine skips work it can prove unnecessary: an output that every
 thread overwrites (C<< $out->[$i][$j] = ... >> with C<thread_index()>'s
