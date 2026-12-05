@@ -131,13 +131,17 @@ Created by L<PerCUDA/array>. See there for how runs use it.
 =item C<< $array->get >>, C<< $array->get(into => $nested_or_ndarray) >>
 
 Copies the contents back to Perl, as a new nested array or into the given
-nested array or ndarray (an ndarray must have the matching type).
+nested array or ndarray. An ndarray must have the matching type (C<long> for
+C<int>, C<float>, C<double>), or C<get> dies; a view (a slice, a transposed
+ndarray) is filled in place, so its parent changes.
 
 =item C<< $array->set($nested_or_ndarray) >>
 
 Replaces the contents with a nested array or ndarray of the same dims,
 converted as by L<PerCUDA/array>. Runners that use the array see the new
-contents at their next run. Returns the array.
+contents at their next run. Returns the array. A nested array must be
+rectangular (a ragged one dies, naming the row), and an ndarray must not hold
+PDL bad values, which are not supported.
 
 =item C<< $array->fill($value) >>
 
