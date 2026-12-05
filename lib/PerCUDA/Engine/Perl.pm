@@ -279,24 +279,26 @@ sub _reap (@pids) {
 # Rows go back from the worker processes packed as 64-bit ints or doubles
 # (both exact, -0.0 and nan included), which is twice as fast as Storable
 # (and keeps -0.0), when the array can only hold numbers: an int array
-# ('q'), or a float or double array ('d'). A float array in mode 'fast' and a
-# double array are converted before the run, but a kernel can store other
-# things into them, so every value must have been created as a number.
-# Rows that are not arrays and values the format would change go through
-# Storable.
+# ('q'), or a float or double array ('d'). A float array outside mode 'fast'
+# only ever holds converted numbers; a float array in mode 'fast' and a
+# double array can hold other things a kernel stores into them, so their
+# values are checked to have been created as numbers ('D': 'd' after that
+# check, which costs a little). Rows that are not arrays and values the
+# format would change go through Storable.
 my $INT_FORMAT = $Config::Config{ivsize} >= 8 ? 'q' : undef;
 
 sub _row_format ($self, $i) {
     my $type = $self->{args}[$i]{type};
     return $INT_FORMAT if $type eq 'i';
-    return 'd'         if $type eq 'f' || $type eq 'd';
+    return 'd'         if $type eq 'f' && ($self->{mode} // 'compat') ne 'fast';
+    return 'D'         if $type eq 'f' || $type eq 'd';
     return undef;    ## no critic (ProhibitExplicitReturnUndef)
 }
 
 # A string holding the packed rows, or undef when some value cannot be packed.
 sub _pack_nested ($format, $rank, $rows) {
     if ($rank == 1) {
-        return _packable($format, $rows) ? pack("$format*", @$rows) : undef;
+        return _packable($format, $rows) ? pack($format eq 'D' ? 'd*' : "$format*", @$rows) : undef;
     }
     my $packed = '';
     for my $row (@$rows) {
@@ -320,6 +322,7 @@ sub _pack_rows ($array, $format, $rank, $xs) {
 # 'q' refuses or clamps; 'd' keeps every number, but not a string.
 sub _packable ($format, $values) {
     return !grep { !defined || ref($_) || !(abs($_) < 9e18) } @$values if $format eq 'q';
+    return !grep { !defined || ref($_) } @$values if $format eq 'd';
     return !grep { !defined || ref($_) || !_is_number($_) } @$values;
 }
 
@@ -330,7 +333,7 @@ sub _is_number ($value) {
 }
 
 sub _unpack_nested ($packed, $format, $rank) {
-    return [ unpack "$format*", $packed ] if $rank == 1;
+    return [ unpack $format eq 'D' ? 'd*' : "$format*", $packed ] if $rank == 1;
     return [ map { _unpack_nested($_, $format, $rank - 1) } unpack '(N/a*)*', $packed ];
 }
 
