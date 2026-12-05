@@ -23,7 +23,9 @@ Setup, commands, layout and style are in `CONTRIBUTING.md`; read it first.
   version such as `0.02`: version.pm reads it as `v0.20.0`. Release with
   `minil prepare vX.Y.Z`, then `minil release --skip-prepare`.
 - English only (the maintainer's decision): code, docs, commit messages, pull
-  requests and issues. `author/lint.sh` flags Japanese text in files.
+  requests and issues. `author/check-english.pl` (run by `author/lint.sh`, the
+  pre-commit hook and `xt/release-content.t`) flags Japanese text in files and
+  commit messages.
 - No experimental Perl features (the maintainer's decision); stable `use v5.40`
   features only.
 - The perl engine gives exactly the GPU's results in `mode => 'compat'` (apart from math functions)

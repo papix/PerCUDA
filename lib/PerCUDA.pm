@@ -1103,9 +1103,9 @@ Others:
 
 Perl 5.40 or later. The GPU engine needs L<CUDA::DriverAPI> with NVRTC (CUDA
 12.0 or later) and an NVIDIA GPU; without them, kernels run on the perl
-engine (C<< engine => 'gpu' >> croaks with the reason). The object API of
-CUDA::DriverAPI (C<< CUDA::DriverAPI->device >>) is required; older versions
-are reported as such. L<PDL> is optional.
+engine (C<< engine => 'gpu' >> croaks with the reason). CUDA::DriverAPI
+v0.0.1 or later is required (its object API, C<< CUDA::DriverAPI->device >>);
+older development versions are reported as such. L<PDL> is optional.
 
 =head1 VERSIONING
 

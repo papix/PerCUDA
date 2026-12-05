@@ -3,10 +3,10 @@
 ## Setup
 
 - Perl 5.40 or later (CI covers 5.40, 5.42 and 5.44).
-- For the GPU engine: [CUDA::DriverAPI](https://github.com/papix/CUDA-DriverAPI)
-  with NVRTC, and an NVIDIA GPU. Without them, everything runs on the perl
-  engine and the GPU tests skip. It is not on CPAN yet; install it from its
-  repository with `minil install`.
+- For the GPU engine: [CUDA::DriverAPI](https://metacpan.org/pod/CUDA::DriverAPI)
+  v0.0.1 or later with NVRTC (`cpanm CUDA::DriverAPI`, with `CUDA_HOME`
+  pointing at the CUDA toolkit), and an NVIDIA GPU. Without them, everything
+  runs on the perl engine and the GPU tests skip.
 - Dependencies, including the author tools and the optional PDL (needed for
   `t/08_pdl.t`; `t/09_without_pdl.t` checks PerCUDA also works without it):
 
@@ -34,7 +34,7 @@ the tests that compare the perl engine with the GPU only run there.
 ## Lint, formatting and secrets
 
 ```sh
-author/lint.sh         # perltidy, perlcritic, English only, actionlint, gitleaks (tree and history)
+author/lint.sh         # perltidy, perlcritic, English only (files and commit messages), actionlint, gitleaks (tree and history)
 author/lint.sh --fix   # reformat Perl files with .perltidyrc first
 ```
 
@@ -42,11 +42,18 @@ It needs `perltidy` and `perlcritic` (develop dependencies), plus
 [gitleaks](https://github.com/gitleaks/gitleaks) and
 [actionlint](https://github.com/rhysd/actionlint). CI runs the same script.
 
-`.pre-commit-config.yaml` checks staged changes for secrets and formatting on
-every commit; enable it with `prek install` (or `pre-commit install`). Never
+`.pre-commit-config.yaml` checks staged changes for secrets, Japanese text and
+formatting on every commit; enable it with `prek install` (or `pre-commit install`). Never
 commit tokens, passwords, keys or `.env` files; `.gitignore` excludes the
 usual names, and gitleaks catches the rest. A false positive goes into
 `.gitleaksignore`, not around the hook.
+
+`author/check-english.pl` finds Japanese text in files and (with `--commits`)
+commit messages; `author/lint.sh` and the pre-commit hook run it.
+`xt/release-content.t`, run by `minil test --release` and `minil release` in
+the build directory, checks what would be uploaded: only the usual files, no
+credentials or agent instructions, no Japanese text, and no secrets
+(gitleaks, when installed).
 
 ## Layout
 
@@ -65,8 +72,8 @@ usual names, and gitleaks catches the rest. A false positive goes into
 | `lib/PerCUDA/Reduce.pm` | Reductions of device arrays: the CUDA kernels and their replay in Perl |
 | `lib/PerCUDA/Data.pm` | Shapes and conversions of nested arrays |
 | `t/` | Tests; `t/lib/PerCUDATest.pm` detects the GPU |
-| `xt/` | Author tests (Perl::Critic, examples) |
-| `eg/`, `author/` | Examples and benchmarks |
+| `xt/` | Author and release tests (Perl::Critic, examples, what the CPAN tarball ships) |
+| `eg/`, `author/` | Examples, benchmarks, lint and the English-only check |
 
 ## Generated files
 
