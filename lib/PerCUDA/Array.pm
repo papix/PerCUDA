@@ -122,7 +122,7 @@ PerCUDA::Array - Array kept with an engine between runs
 
 =head1 DESCRIPTION
 
-Created by L<PerCUDA/array>. See there for how runs use it.
+Created by L<PerCUDA/"array(...)">. See there for how runs use it.
 
 =head1 METHODS
 
@@ -138,7 +138,7 @@ ndarray) is filled in place, so its parent changes.
 =item C<< $array->set($nested_or_ndarray) >>
 
 Replaces the contents with a nested array or ndarray of the same dims,
-converted as by L<PerCUDA/array>. Runners that use the array see the new
+converted as by L<PerCUDA/"array(...)">. Runners that use the array see the new
 contents at their next run. Returns the array. A nested array must be
 rectangular (a ragged one dies, naming the row), and an ndarray must not hold
 PDL bad values, which are not supported.
@@ -165,7 +165,7 @@ data. Everything is done in order, so the next run or C<get> sees the result.
 =item C<< $array->sum >>, C<< $array->min >>, C<< $array->max >>, C<< $array->argmin >>, C<< $array->argmax >>
 
 Reductions over every element, computed by the engine that holds the array
-in a fixed order (see L<PerCUDA/array>).
+in a fixed order (see L<PerCUDA/"array(...)">).
 
 =item C<< $array->type >>, C<< $array->dims >>, C<< $array->engine >>
 
