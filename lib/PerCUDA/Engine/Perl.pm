@@ -334,8 +334,6 @@ sub mod_f ($l, $r) {
 sub safe_sqrt ($v) { return $v >= 0 ? sqrt($v) : $NAN }
 sub safe_log ($v) { return $v > 0 ? log($v) : $v == 0 ? -$INF : $NAN }
 
-# x ** n by repeated squaring, in the same order and precision as
-# percuda_powi_* in the generated CUDA code.
 my $NEGATIVE_ZERO = unpack 'd', pack 'Q', 1 << 63;
 
 # A zero base is handled apart: perl multiplies 1.0 by -0.0 as integers and
@@ -345,6 +343,8 @@ sub _powi_zero ($x, $n) {
     return $n < 0 ? ($negative ? -$INF : $INF) : $negative ? $NEGATIVE_ZERO : 0.0;
 }
 
+# x ** n by repeated squaring, in the same order and precision as
+# percuda_powi_* in the generated CUDA code.
 sub powi_f ($x, $n) {
     return _powi_zero($x, $n) if $x == 0 && $n != 0;
     my ($r, $m) = (1.0, abs int $n);
