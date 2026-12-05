@@ -50,24 +50,27 @@ sub generate ($self) {
             $moved{ $n->{sym}{cname} } = 1 if $n->{t} eq 'var' && $n->{sym}{index} && $assigned->{ refaddr $n->{sym} };
         }
     );
-    $self->{moved} = \%moved;
-    $self->{rows}  = [];    # per axis: the arrays whose row is looked up in its loop
+    $self->{moved}   = \%moved;
+    $self->{rows}    = [];    # per axis: the arrays whose row is looked up in its loop
+    $self->{written} = { map { $_->{name} => $_->{written} } @{ $an->args } };
 
     my $inner = @axes + 1;
     my $body  = join '', map { _ind($inner) . "my \$$_ = \$$_;\n" } sort keys %moved;
     $body .= join '', map { $self->_stmt($_, $inner) } @{ $an->ast->{body} };
 
-    my %written = map { $_->{name} => $_->{written} } @{ $an->args };
-    my $level   = 1;
+    my $level = 1;
     for my $i (0 .. $#axes) {
         my $label = $i == $#axes ? 'PERCUDA_THREAD: ' : '';
         my $range = "0 .. \$percuda_size_$axes[$i] - 1";
         $range = "\$percuda_xs ? \@\$percuda_xs : ($range)" if $i == 0;
         $out .= _ind($level++) . "${label}for my \$percuda_$axes[$i] ($range) {\n";
         for my $name (@{ $self->{rows}[$i] // [] }) {
-            my $outer = $i              ? _row_name($name, $i) : "\$v_$name";
-            my $or    = $written{$name} ? '//='                : '//';
-            $out .= _ind($level) . 'my ' . _row_name($name, $i + 1) . " = $outer\->[\$percuda_$axes[$i]] $or [];\n";
+            my $index = "[\$percuda_$axes[$i]]";
+            my $row =
+                 !$self->{written}{$name} ? ($i ? _row_name($name, $i) : "\$v_$name") . "->$index // []"
+                : $i ? 'defined ' . _row_name($name, $i) . ' ? ' . _row_name($name, $i) . "->$index : undef"
+                :      "\$v_$name\->$index";
+            $out .= _ind($level) . 'my ' . _row_name($name, $i + 1) . " = $row;\n";
         }
     }
     $out .= $body;
@@ -79,9 +82,11 @@ sub generate ($self) {
 # ($a->[$x][$y][$k] after my ($x, $y) = thread_index()) stay the same for the
 # whole thread, so they are looked up once, in the loops over the thread
 # index, instead of at every access. The last index is never hoisted, nor an
-# index variable the kernel assigns. A missing row is created in an array
-# the kernel writes, so that the stores land in it, and an empty one stands
-# in for it in an array the kernel only reads, which is left untouched.
+# index variable the kernel assigns. In an array the kernel only reads, an
+# empty row stands in for a missing one, which leaves the array untouched.
+# In an array the kernel writes, a missing row is created at the first access
+# that runs (_row), as the nested access would, so that a thread that never
+# touches the array (e.g. outside its bounds) does not grow it.
 # Returns the number of hoisted indices.
 sub _hoisted ($self, $e) {
     return 0 if $self->{check};
@@ -102,6 +107,15 @@ sub _hoisted ($self, $e) {
 }
 
 sub _row_name ($name, $depth) { return "\$percuda_r${depth}_$name" }
+
+# The row at $depth for an access: the hoisted one, or for an array the
+# kernel writes, the one created when it is missing.
+sub _row ($self, $name, $depth) {
+    return _row_name($name, $depth) unless $self->{written}{$name};
+    my @axes  = $self->{an}->axes;
+    my $outer = $depth > 1 ? $self->_row($name, $depth - 1) : "\$v_$name";
+    return '(' . _row_name($name, $depth) . " //= $outer\->[\$percuda_$axes[$depth - 1]] //= [])";
+}
 
 sub _ind ($level) { return '    ' x $level }
 
@@ -247,7 +261,7 @@ sub _expr ($self, $e) {
         }
         my $hoisted = $self->_hoisted($e);
         my @idx     = @{ $e->{idx} };
-        return ($hoisted ? _row_name($e->{name}, $hoisted) : "\$v_$e->{name}")
+        return ($hoisted ? $self->_row($e->{name}, $hoisted) : "\$v_$e->{name}")
             . join('', map { '->[' . $self->_expr($_) . ']' } @idx[ $hoisted .. $#idx ]);
     }
     if ($t eq 'un') {

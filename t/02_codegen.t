@@ -56,14 +56,27 @@ $out->[$x][$y][$z] = $s + $a->[$x][$z][$y];
 K
     like $perl, qr/my \$percuda_r1_a = \$v_a->\[\$percuda_x\] \/\/ \[\];/,          'read-only row looked up per x';
     like $perl, qr/my \$percuda_r2_a = \$percuda_r1_a->\[\$percuda_y\] \/\/ \[\];/, 'and per y';
-    like $perl, qr/my \$percuda_r2_out = \$percuda_r1_out->\[\$percuda_y\] \/\/= \[\];/,
-        'missing rows of a written array are created in it';
-    like $perl,   qr/\$percuda_r2_out->\[\$percuda_z\] = /, 'store through the row';
-    like $perl,   qr/\$percuda_r1_a->\[\$percuda_z\]->\[/,  'only the leading thread indices are hoisted';
-    unlike $perl, qr/\$v_a->\[\$percuda_x\]->/,             'no lookup of the row at each access';
-    like $perl,   qr/\(-1\) \.\. 1/,                        'negative int literal needs no wrapping';
-    like $perl,   qr/% \$percuda_size_z\)/,                 'modulus by a grid size needs no zero test';
-    unlike $perl, qr/\$percuda_size_z \?/,                  'and no zero test';
+    like $perl, qr/my \$percuda_r2_out = defined \$percuda_r1_out \? \$percuda_r1_out->\[\$percuda_y\] : undef;/,
+        'rows of a written array are looked up without creating them';
+    like $perl,
+        qr/\(\$percuda_r2_out \/\/= \(\$percuda_r1_out \/\/= \$v_out->\[\$percuda_x\] \/\/= \[\]\)->\[\$percuda_y\] \/\/= \[\]\)->\[\$percuda_z\] = /,
+        'store through the row, created by the first access that runs';
+
+    # A thread that never touches a written array does not grow it.
+    my $guarded = PerCUDA->new(
+        engine   => 'perl',
+        argument => [ out => 'i', n => 'i' ],
+        returns  => ['out'],
+        size     => [ 6, 2 ],
+        source   => 'my ($x, $y) = thread_index(); $out->[$x][$y] = $x + $y if $x < $n;',
+    );
+    is scalar $guarded->run([ [ 9, 9 ], [ 9, 9 ], [ 9, 9 ] ], 3), [ [ 0, 1 ], [ 1, 2 ], [ 2, 3 ] ],
+        'rows beyond a bounds check are not created';
+    like $perl,   qr/\$percuda_r1_a->\[\$percuda_z\]->\[/, 'only the leading thread indices are hoisted';
+    unlike $perl, qr/\$v_a->\[\$percuda_x\]->/,            'no lookup of the row at each access';
+    like $perl,   qr/\(-1\) \.\. 1/,                       'negative int literal needs no wrapping';
+    like $perl,   qr/% \$percuda_size_z\)/,                'modulus by a grid size needs no zero test';
+    unlike $perl, qr/\$percuda_size_z \?/,                 'and no zero test';
     is scalar(() = $perl =~ /4294967296/g), 3, 'one wrap per int sum chain (the index, $s and the store)';
 
     unlike perl_source(check => 1, source => 'my ($x, $y) = thread_index(); $out->[$x][$y] = $a->[$x][$y];'),
