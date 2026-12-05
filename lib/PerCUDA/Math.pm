@@ -444,3 +444,47 @@ sub perl_source () {
 eval perl_source() or Carp::croak("PerCUDA: cannot build the math functions: $@");    ## no critic (ProhibitStringyEval)
 
 1;
+__END__
+
+=encoding utf-8
+
+=head1 NAME
+
+PerCUDA::Math - Math functions with identical results on the GPU and in Perl
+
+=head1 SYNOPSIS
+
+    # in a kernel: exp, log, sin, cos, atan2 and ** are computed by PerCUDA::Math
+    my $runner = PerCUDA->new(mode => 'exact', source => \&kernel);
+
+    # the Perl versions can also be called directly
+    use PerCUDA::Math;
+    my $y = PerCUDA::Math::exp_f(1);    # single precision: 2.71828174591064
+    my $z = PerCUDA::Math::exp_d(1);    # double precision
+
+=head1 DESCRIPTION
+
+PerCUDA's own C<exp>, C<log>, C<sin>, C<cos>, C<atan2> and C<pow> (what C<**>
+with a non-integer exponent computes), used by both engines with
+C<< mode => 'exact' >> (see the C<mode> option in L<PerCUDA>).
+
+CUDA's math functions are fast but cannot be reproduced outside the GPU:
+C<expf>, for one, uses a hardware approximation. These functions use only
+C<+ - * />, C<floor>, C<fabs>, C<ldexp> and C<frexp>, which IEEE 754 and C
+define exactly. Each one is a single syntax tree, rendered as CUDA C++ for
+the GPU and as Perl that rounds every operation as the GPU does, so the two
+engines give bit for bit identical results.
+
+They are accurate to a few ulp. Arguments of C<sin> and C<cos> beyond about
+1e5 (single precision) or 1e9 (double precision) lose precision, identically
+on both engines.
+
+=head1 FUNCTIONS
+
+C<exp_f>, C<log_f>, C<sin_f>, C<cos_f>, C<atan2_f> and C<pow_f> compute in
+single precision, and C<exp_d>, C<log_d>, C<sin_d>, C<cos_d>, C<atan2_d> and
+C<pow_d> in double precision. C<atan2> and C<pow> take two arguments, the
+others one. Out-of-domain arguments give nan or -inf, as on the GPU, instead
+of dying.
+
+=cut

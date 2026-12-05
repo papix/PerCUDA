@@ -110,7 +110,8 @@ C<gpu> or C<perl>.
 
 =item C<< $context->device >>, C<< $context->synchronize >>
 
-As for a runner (see L<PerCUDA/device> and L<PerCUDA/synchronize>).
+As for a runner (see C<< $runner->device >> and C<< $runner->synchronize >> in
+L<PerCUDA/METHODS>).
 
 =back
 

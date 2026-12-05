@@ -1,6 +1,6 @@
 # NAME
 
-PerCUDA - GPGPU framework for Perl: write CUDA kernels in Perl
+PerCUDA - Write GPU kernels in Perl and run them with CUDA or in pure Perl
 
 # SYNOPSIS
 
@@ -51,11 +51,11 @@ scripts can be developed and tested on machines without a GPU.
                          -> Perl (thread loops, GPU semantics) -> perl interpreter
 
 The kernel body runs once per thread, like the body of nested loops over
-the grid run in parallel. Each thread reads its index with
+the grid that runs in parallel. Each thread reads its index with
 `my ($i, $j) = thread_index();` and may read the grid size with
 `my ($ni, $nj) = grid_size();` (see ["Thread index"](#thread-index)). The grid has as many
-dimensions (1 to 3) as `thread_index()` gives values, and its size is the
-shape of the `size` argument.
+dimensions (1 to 3) as `thread_index()` gives values, and its size is
+given by the `size` option (by default the shape of an array argument).
 
 This is a rebuild of the framework described in "PerCUDA: CUDA Binding
 Framework for Perl" (Fukumoto and Ishiura, IEICE Technical Report, 2014) and
@@ -85,9 +85,10 @@ Framework for Perl" (Fukumoto and Ishiura, IEICE Technical Report, 2014) and
         among: the arrays the kernel reads that have at least as many dimensions as
         the grid, the other arrays with that many (in declaration order within
         each group; arrays with fewer dimensions only when no array has enough).
-        When all of them are empty, `run` dies instead of running no thread. So the output can come first and be passed empty,
-        as in `run([], $in)`. Give `size` when the grid is not the shape of
-        the first input, e.g. a kernel whose first input is a lookup table.
+        When all of them are empty, `run` dies instead of running no thread.
+        So the output can come first and be passed empty, as in `run([], $in)`.
+        Give `size` when the grid is not the shape of the first input, e.g. a
+        kernel whose first input is a lookup table.
 
     - `returns`: array arguments returned by `run` (default: every array
     the kernel writes, in declaration order; `returns => []` returns
@@ -478,7 +479,8 @@ data is rounded to single precision, including the arrays passed to `run`.
 - Empty arrays are filled with zeros, and only the arrays in `returns` (by
 default, every array the kernel writes) are changed for the caller (other
 arrays are copied first when needed).
-- `exp`, `log`, `sin`, `cos`, `atan2` and `pow`: with
+- `exp`, `log`, `sin`, `cos`, `atan2` and `**` with a non-integer
+exponent: with
 `mode => 'exact'`, both engines use [PerCUDA::Math](https://metacpan.org/pod/PerCUDA%3A%3AMath), which is built from
 the operations above only, so results are bit for bit identical. Otherwise the
 GPU uses CUDA's functions (`expf` relies on a hardware approximation that
@@ -525,12 +527,12 @@ references):
 
     perl eg/heat.pl [gpu|perl] [n] [steps]              # heat equation, FTCS
     perl eg/poisson-cg.pl [gpu|perl] [n] [tolerance]    # Poisson, conjugate gradient
-    perl eg/gray-scott.pl [gpu|perl] [n] [steps] [image.pgm]    # reaction-diffusion
+    perl eg/gray-scott.pl [gpu|perl] [n] [steps] [image.pgm] [F] [k]    # reaction-diffusion
     perl eg/nbody.pl [gpu|perl] [bodies] [steps] [dt]   # gravity, leapfrog
     perl eg/ising.pl [gpu|perl] [L] [sweeps] [T ...]    # Ising model, Metropolis
-    perl eg/black-scholes.pl [gpu|perl] [options]       # option pricing, closed form
-    perl eg/mc-option.pl [gpu|perl] [paths]             # option pricing, Monte Carlo
-    perl eg/kmeans.pl [gpu|perl] [points] [K]           # k-means clustering
+    perl eg/black-scholes.pl [gpu|perl] [options] [seed]    # option pricing, closed form
+    perl eg/mc-option.pl [gpu|perl] [paths] [seed]      # option pricing, Monte Carlo
+    perl eg/kmeans.pl [gpu|perl] [points] [K] [seed]    # k-means clustering
 
 Others:
 
@@ -538,8 +540,8 @@ Others:
     perl eg/mandelbrot.pl [gpu|perl] [width] [max_iterations] > mandelbrot.pgm
     perl eg/benchmark.pl [gpu|perl] [n]
     perl eg/pi.pl [gpu|perl] [samples] [seed]       # Monte Carlo: random() and sum
-    perl author/bench-life.pl [--size N] [--steps N] [nested|ndarray|device|perl ...]
-    perl author/bench-math.pl [--size N] [--perl-size N]    # every mode
+    perl author/bench-life.pl [--size N] [--steps N] [--perl-processes N|max] [nested|ndarray|device|perl ...]
+    perl author/bench-math.pl [--size N] [--perl-size N] [--runs N]    # every mode
 
 # DEPENDENCIES
 

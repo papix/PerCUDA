@@ -1,10 +1,11 @@
 # Examples
 
 Every script takes the engine (`gpu` or `perl`; omitted means the GPU when
-available) and a problem size as arguments, checks its result against a known
-answer and prints `check: ok`. The defaults suit a GPU; pass smaller sizes to
-the perl engine. Times below are from a GeForce RTX 4070 SUPER with the
-default arguments.
+available) as its first argument; all but `matmul.pl` also take a problem
+size. The research computations check their result against a known answer
+and print `check: ok`. The defaults suit a GPU; pass smaller sizes to the
+perl engine. Times below are from a GeForce RTX 4070 SUPER with the default
+arguments.
 
 ## Research computations
 
