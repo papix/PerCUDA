@@ -52,8 +52,14 @@ v0.0.1 2026-12-05T03:20:21Z
       configure, :GPU): unknown and removed options and wrong values croak;
       an explicit device that does not exist croaks unless there is no
       usable CUDA at all; :GPU declarations accept everything Perl accepts
-      (comments, package-qualified names, prototypes, type barewords);
-      ithreads are refused with a clear error
+      for a package sub (comments, package-qualified names, prototypes, type
+      barewords, a name on the line after "sub"), and a lexical sub is
+      refused; ithreads are refused with a clear error
+    - The caller's $@ is kept by PerCUDA calls
+    - perl_processes workers are reaped (or killed) when starting or reading
+      them fails
+    - Without a home directory there is no disk cache (kernels are compiled
+      every time) instead of a cache in the shared temporary directory
     - Examples in eg/ (matrix multiplication, Mandelbrot set, heat equation,
       Poisson CG, Gray-Scott, N-body, Ising model, Black-Scholes, Monte Carlo
       option and pi, k-means), each checked against a known answer;

@@ -154,8 +154,11 @@ Framework for Perl" (Fukumoto and Ishiura, IEICE Technical Report, 2014) and
 
     - `cache_dir`: directory of compiled kernels. When omitted (or empty),
     `$ENV{PERCUDA_CACHE_DIR}` if set, otherwise `$ENV{XDG_CACHE_HOME}/percuda`
-    if set, otherwise `~/.cache/percuda`; an empty variable counts as unset. A
-    broken entry is compiled again on the first run.
+    if set, otherwise `~/.cache/percuda` (the home directory is `$ENV{HOME}`,
+    else the one in the password database); an empty variable counts as unset.
+    Without any of these there is no disk cache: kernels are compiled every time
+    rather than kept in a directory shared with other users, who could plant
+    kernels there. A broken entry is compiled again on the first run.
     - `device`: CUDA device ordinal, a non-negative integer (default 0).
     Runners on the same device share one CUDA context. With the engine left to
     automatic selection, a `device` that is given but does not exist dies when

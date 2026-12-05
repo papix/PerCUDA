@@ -43,7 +43,8 @@ sub new ($class, %args) {
     # The options of a context (internal: from PerCUDA::Context->kernel), then
     # those of a :GPU sub's attribute, then those given here; argument types
     # and constants merge by name, and a context fixes engine and device.
-    my $shared    = delete $args{_context} // {};
+    my $shared = delete $args{_context} // {};
+    Carp::croak("PerCUDA: _context is internal (use PerCUDA->context(...)->kernel(...))") unless ref $shared eq 'HASH';
     my $attribute = {};
     if (ref $args{source} eq 'CODE' && $INC{'PerCUDA/Kernel.pm'}) {
         $attribute    = { %{ PerCUDA::Kernel->attribute_args($args{source}) // {} } };
@@ -269,10 +270,12 @@ sub _check_options ($options, $label = '', @extra) {
         my $argument = $o{argument};
         Carp::croak("PerCUDA: 'argument' must be an array reference of name => type pairs")
             unless ref $argument eq 'ARRAY' && @$argument % 2 == 0;
+        my %seen;
         for my $i (map { $_ * 2 } 0 .. @$argument / 2 - 1) {
             my ($arg, $type) = @$argument[ $i, $i + 1 ];
             Carp::croak("PerCUDA: 'argument' names must be non-empty strings, not " . ($arg // 'undef'))
                 unless $name->($arg);
+            Carp::croak("PerCUDA: argument '$arg' is given twice in 'argument'") if $seen{$arg}++;
             Carp::croak("PerCUDA: argument '$arg' has unknown type " . $text->($type) . ' (use int, float or double)')
                 if defined $type && !PerCUDA::Data::type_code($type);
         }
@@ -357,6 +360,7 @@ sub _function_args (@args) {
 # engine of the caller's configuration (configure), like its :GPU subs.
 sub array (@args) {
     _not_in_thread();
+    local $@;    # loading modules and building engines must not clobber the caller's $@
     my $self = $args[0];
     if (Scalar::Util::blessed($self) && $self->isa(__PACKAGE__)) {
         shift @args;
@@ -371,6 +375,7 @@ sub array (@args) {
 # caller's configuration.
 sub synchronize (@args) {
     _not_in_thread();
+    local $@;
     my $self = $args[0];
     if (Scalar::Util::blessed($self) && $self->isa(__PACKAGE__)) {
         $self->{engine}->synchronize;
@@ -795,8 +800,11 @@ GPU, 4 times on the perl engine) and costs nothing when off.
 
 =item C<cache_dir>: directory of compiled kernels. When omitted (or empty),
 C<$ENV{PERCUDA_CACHE_DIR}> if set, otherwise C<$ENV{XDG_CACHE_HOME}/percuda>
-if set, otherwise C<~/.cache/percuda>; an empty variable counts as unset. A
-broken entry is compiled again on the first run.
+if set, otherwise C<~/.cache/percuda> (the home directory is C<$ENV{HOME}>,
+else the one in the password database); an empty variable counts as unset.
+Without any of these there is no disk cache: kernels are compiled every time
+rather than kept in a directory shared with other users, who could plant
+kernels there. A broken entry is compiled again on the first run.
 
 =item C<device>: CUDA device ordinal, a non-negative integer (default 0).
 Runners on the same device share one CUDA context. With the engine left to
