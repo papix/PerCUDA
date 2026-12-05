@@ -259,7 +259,7 @@ sub run ($self, @values) {
         my $p = $_;
               $p->{kind} eq 'error'  ? $err
             : $p->{kind} eq 'array'  ? $buf{ $p->{arg} }
-            : $p->{kind} eq 'scalar' ? [ $TYPE{ $p->{type} } => $values[ $p->{arg} ] ]
+            : $p->{kind} eq 'scalar' ? [ $TYPE{ $p->{type} } => _scalar_arg($p->{type}, $values[ $p->{arg} ]) ]
             : $p->{kind} eq 'size'   ? [ i32                 => $grid->[ $p->{axis} ] ]
             :                          [ i32 => $layout->{arrays}{ $p->{arg} }{dims}[ $p->{axis} ] ];
     } @{ $self->{params} };
@@ -317,6 +317,14 @@ sub run ($self, @values) {
     }
     $self->{context}->synchronize unless @results;    # report kernel errors even when nothing is returned
     return @results;
+}
+
+# Scalar arguments convert as array elements do, and as the perl engine
+# converts them: ints to their low 32 bits, other values to numbers (undef and
+# strings that are not numbers to 0).
+sub _scalar_arg ($type, $value) {
+    no warnings qw(uninitialized numeric);
+    return $type eq 'i' ? (int32($value))[0] : 0 + $value;
 }
 
 1;

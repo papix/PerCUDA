@@ -40,6 +40,16 @@ my @bad = (
         qr/\$out, dimension 0, index [23] is not in 0 \.\. 1/
     ],
     [
+        'a float index beyond the int range saturates, as percuda_f2i does',
+        'my ($x, $y) = thread_index(); my $f = $in->[$x][$y] * 1.0e10; $out->[$x][$y] = $in->[$x][$f];',
+        qr/\$in, dimension 1, index 2147483647 is not in 0 \.\. 2/
+    ],
+    [
+        'an infinite float index saturates',
+        'my ($x, $y) = thread_index(); my $f = -$in->[$x][$y] * 1.0e30 * 1.0e30; $out->[$x][$y] = $in->[$f][$y];',
+        qr/\$in, dimension 0, index -2147483648 is not in 0 \.\. 1/
+    ],
+    [
         'line number of a later line',
         "my (\$x, \$y) = thread_index(); my \$s = 0.0;\nfor my \$i (0 .. 3) {\n    \$s += \$in->[\$x][\$i];\n}\n\$out->[\$x][\$y] = \$s;",
         qr/at kernel line 3: \$in, dimension 1, index 3 is not in 0 \.\. 2/
