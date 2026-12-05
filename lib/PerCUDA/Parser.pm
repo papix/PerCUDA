@@ -57,6 +57,14 @@ sub parse ($self) {
     return { t => 'block', body => \@stmts };
 }
 
+# Integer literals are 32-bit ints: 2**31 .. 2**32 - 1 (e.g. 0xFFFFFFFF, a
+# hash constant) wrap around to negative values as an unsigned 32-bit
+# literal stored in an int would; larger literals are an error.
+sub _int_literal ($value, $text, $line) {
+    Carp::croak("PerCUDA: integer literal '$text' does not fit in 32 bits at line $line") if $value > 4294967295;
+    return $value > 2147483647 ? $value - 4294967296 : $value;
+}
+
 sub _tokenize ($self, $src) {
     my @tokens;
     my $line = 1;
@@ -69,17 +77,19 @@ sub _tokenize ($self, $src) {
             push @tokens, { type => 'var', value => $1, line => $line };
         }
         elsif ($src =~ /\G(0[xX][0-9A-Fa-f_]+|0[bB][01_]+)/gc) {
-            push @tokens, { type => 'num', value => oct($1 =~ tr/_//dr), float => 0, line => $line };
+            push @tokens,
+                { type => 'num', value => _int_literal(oct($1 =~ tr/_//dr), $1, $line), float => 0, line => $line };
         }
         elsif ($src =~ /\G((?:\d[\d_]*(?:\.(?!\.)\d*)?|\.\d+)(?:[eE][-+]?\d+)?)/gc) {
-            my $text = $1 =~ tr/_//dr;
-            push @tokens,
-                {
-                type  => 'num',
-                value => $text + 0,
-                float => ($text =~ /[.eE]/ ? 1 : 0),
-                line  => $line,
-                };
+            my $text  = $1    =~ tr/_//dr;
+            my $float = $text =~ /[.eE]/ ? 1 : 0;
+            my $value = $text + 0;
+            if (!$float && $text =~ /\A0\d/) {    # a leading zero means octal, as in Perl
+                Carp::croak("PerCUDA: illegal octal digit in '$text' at line $line") if $text =~ /[89]/;
+                $value = oct $text;
+            }
+            $value = _int_literal($value, $text, $line) unless $float;
+            push @tokens, { type => 'num', value => $value, float => $float, line => $line };
         }
         elsif ($src =~ /\G([A-Za-z_]\w*)/gc) {
             push @tokens, { type => ($KEYWORD{$1} ? 'kw' : 'ident'), value => $1, line => $line };
@@ -354,15 +364,25 @@ sub _andand ($self) { return $self->_binary_level('_bitor',    '&&') }
 sub _bitor  ($self) { return $self->_binary_level('_bitand',   '|', '^') }
 sub _bitand ($self) { return $self->_binary_level('_equality', '&') }
 
-sub _equality ($self) {
-    my $e = $self->_binary_level('_relational', '==', '!=', '<=>');
-    $self->_error("operator '<=>' is not supported") if _contains_op($e, '<=>');
-    return $e;
+# Perl chains comparisons (a < b < c means a < b && b < c, since 5.32);
+# rather than evaluate them differently, kernels reject them.
+sub _comparison_level ($self, $next, @ops) {
+    my $l = $self->$next;
+    for my $op (@ops) {
+        next unless $self->_accept(op => $op);
+        $self->_error("operator '<=>' is not supported") if $op eq '<=>';
+        $l = { t => 'bin', op => $op, l => $l, r => $self->$next };
+        for my $again (@ops) {
+            $self->_error("chained comparisons ('$op' then '$again') are not supported; join them with &&")
+                if $self->_is(op => $again);
+        }
+        last;
+    }
+    return $l;
 }
 
-sub _contains_op ($e, $op) { return $e->{t} eq 'bin' && $e->{op} eq $op }
-
-sub _relational     ($self) { return $self->_binary_level('_shift',          '<=', '>=', '<', '>') }
+sub _equality       ($self) { return $self->_comparison_level('_relational', '==', '!=', '<=>') }
+sub _relational     ($self) { return $self->_comparison_level('_shift', '<=', '>=', '<', '>') }
 sub _shift          ($self) { return $self->_binary_level('_additive',       '<<', '>>') }
 sub _additive       ($self) { return $self->_binary_level('_multiplicative', '+',  '-') }
 sub _multiplicative ($self) { return $self->_binary_level('_unary',          '*',  '/', '%') }

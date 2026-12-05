@@ -313,6 +313,22 @@ sub div ($l, $r) { return $r != 0 ? $l / $r : div0($l, $r) }
 # percuda_mod of the generated CUDA code returns 0 for a zero divisor.
 sub mod ($l, $r) { return int($r) ? $l % $r : 0 }
 
+# % with a float operand: both converted to 64-bit ints as percuda_f2ll does
+# (truncated, saturated, nan as 0), the remainder as an int.
+sub mod_f ($l, $r) {
+    ($l, $r) = map {
+              $_ != $_                   ? 0
+            : $_ >=  9223372036854775807 ? 9223372036854775807
+            : $_ <= -9223372036854775808 ? -9223372036854775808
+            : int
+    } $l, $r;
+    return 0 if $r == 0 || $r == -1;
+    use integer;
+    my $m = $l % $r;    # the sign of $r, as percuda_mod
+    $m += $r if $m != 0 && ($m < 0) != ($r < 0);
+    return _i32($m);
+}
+
 # sqrt and log of a negative number (or of zero for log) give nan and -inf,
 # as on the GPU, instead of dying.
 sub safe_sqrt ($v) { return $v >= 0 ? sqrt($v) : $NAN }
@@ -327,7 +343,7 @@ sub powi_f ($x, $n) {
         $x = _f32($x * $x);
         $m >>= 1;
     }
-    return $n < 0 ? _f32(1.0 / $r) : $r;
+    return $n >= 0 ? $r : $r != 0 ? _f32(1.0 / $r) : div0(1.0, $r);    # 0 ** -1 is inf
 }
 
 sub powi_d ($x, $n) {
@@ -337,7 +353,7 @@ sub powi_d ($x, $n) {
         $x *= $x;
         $m >>= 1;
     }
-    return $n < 0 ? 1.0 / $r : $r;
+    return $n >= 0 ? $r : $r != 0 ? 1.0 / $r : div0(1.0, $r);
 }
 
 {
@@ -350,8 +366,18 @@ sub powi_d ($x, $n) {
     sub bor  ($l, $r) { return _i32(_i32($l) | _i32($r)) }
     sub bxor ($l, $r) { return _i32(_i32($l) ^ _i32($r)) }
     sub bnot ($v)     { return _i32(~_i32($v)) }
-    sub shl  ($l, $r) { return _i32(_i32($l) << _i32($r)) }
-    sub shr  ($l, $r) { return _i32($l) >> _i32($r) }
+
+    # Shift amounts outside 0 .. 31 shift every bit out, as percuda_shl and
+    # percuda_shr do (and the hardware): << gives 0, >> 0 or -1.
+    sub shl ($l, $r) {
+        $r = _i32($r);
+        return $r >= 0 && $r < 32 ? _i32(_i32($l) << $r) : 0;
+    }
+
+    sub shr ($l, $r) {
+        ($l, $r) = (_i32($l), _i32($r));
+        return $r >= 0 && $r < 32 ? $l >> $r : $l < 0 ? -1 : 0;
+    }
 
     sub powi_i ($x, $n) {
         my $r = 1;

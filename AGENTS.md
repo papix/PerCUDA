@@ -59,6 +59,13 @@ Setup, commands, layout and style are in `CONTRIBUTING.md`; read it first.
   caller of `run`; generated kernel packages declare it too.
 - The GPU code is compiled with `--fmad=false`; fused multiply-add would break
   the exact match.
+- The CUDA code must never rely on C++ undefined behavior: NVRTC exploits it
+  when it sees constants (it folded `a + 1 > a` to true). Int `+ - *`,
+  negation and `++ --` go through `percuda_add`/`sub`/`mul`/`neg`/`inc`,
+  shifts through `percuda_shl`/`shr`, float to int through `percuda_f2i` and
+  `percuda_f2ll` (saturating, nan as 0); `CodeGen::Perl` and
+  `PerCUDA::Runtime` mirror each one, and `t/19_int_semantics.t` pins the
+  values with literal and run-time operands. Index flattening stays signed.
 - The kernel ABI is defined once, in `PerCUDA::Analyzer::kernel_params`; the
   CUDA generator and the GPU engine both follow it.
 - The last Perl axis is CUDA's x axis (coalesced access); launch dimensions
