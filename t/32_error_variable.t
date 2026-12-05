@@ -4,6 +4,7 @@ use lib 't/lib';
 use PerCUDATest;
 use PerCUDA ();
 use PerCUDA::Engine::GPU;
+use PerCUDA::Compiler;
 
 # Looking for a GPU and configuring a package must leave the caller's $@
 # alone (an eval of the caller may be unwinding or about to be inspected).
@@ -18,6 +19,17 @@ keeps 'context_available' => sub { PerCUDA::Engine::GPU->context_available };
 
 # a device that does not exist makes the lookup fail, which uses eval inside
 keeps 'context_available of a missing device' => sub { PerCUDA::Engine::GPU->context_available(9999) };
+
+# a missing CUDA::DriverAPI makes the lookup fail, which uses eval inside
+keeps 'devices' => sub { PerCUDA->devices };
+
+# int32 tries pack first, which dies on inf and nan
+keeps 'array with inf in an int array' => sub { PerCUDA::array([ 1, 9**9**9, 3 ], type => 'int') };
+keeps 'array of floats'                => sub { PerCUDA::array([ 1, 2, 3 ]) };
+keeps 'array of ints'                  => sub { PerCUDA::array([ 1, 2, 3 ], type => 'int') };
+
+# no home directory: the cache directory lookup
+keeps 'the cache directory lookup' => sub { local $ENV{HOME} = ''; PerCUDA::Compiler::default_cache_dir() };
 
 for my $engine (both_engines()) {
     keeps "configure(engine => $engine)"     => sub { PerCUDA::configure(engine => $engine) };

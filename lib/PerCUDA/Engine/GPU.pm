@@ -89,6 +89,7 @@ sub device_info ($class, $context) {
 # Every usable CUDA device, as device_info; none without CUDA::DriverAPI or a
 # driver. Listing opens (and keeps) the context of every device.
 sub devices ($class) {
+    local $@;    # looking for CUDA must not clobber the caller's $@
     my $count = eval { require CUDA::DriverAPI; CUDA::DriverAPI->can('device') && CUDA::DriverAPI->device_count }
         || 0;
     return map { $class->device_info($_) } grep { defined } map { $class->context_available($_) } 0 .. $count - 1;
@@ -118,8 +119,12 @@ sub _launch ($self, $slot, $name, $args, $config) {
 
     # The driver loads a cached image on its first use, so a broken cache
     # entry fails here: compile again and retry once.
-    my $ok  = eval { $kernel->(); 1 };
-    my $err = $@;
+    my ($ok, $err);
+    {
+        local $@;    # the caller's $@ stays; the error is kept in $err
+        $ok  = eval { $kernel->(); 1 };
+        $err = $@;
+    }
     $slot->{from_cache} = 0;
     return if $ok;
     my $code = blessed $err && $err->isa('CUDA::DriverAPI::Error') ? $err->name : '';

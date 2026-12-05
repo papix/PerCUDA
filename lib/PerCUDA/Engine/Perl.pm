@@ -22,6 +22,7 @@ sub init ($self) {
     $self->{perl_source} =
         "package $package;\nour \@CARP_NOT = qw(PerCUDA::Engine::Perl PerCUDA::Engine PerCUDA::Runtime);\nuse strict;\nuse warnings;\nno warnings qw(uninitialized numeric);\n"
         . PerCUDA::CodeGen::Perl->new($self->{analyzer}, mode => $self->{mode}, check => $self->{check})->generate;
+    local $@;    # a successful eval would empty the caller's $@
     $self->{code} = eval $self->{perl_source};    ## no critic (ProhibitStringyEval)
     Carp::croak("PerCUDA: failed to compile the kernel for the perl engine: $@\n$self->{perl_source}")
         unless $self->{code};
