@@ -141,7 +141,7 @@ sub generate ($self) {
             my $const = $arg->{written} ? '' : 'const ';
             push @params, "$const$ctype *__restrict__ v_$p->{name}";
         }
-        elsif ($p->{kind} eq 'size') {
+        elsif ($p->{kind} eq 'size' || $p->{kind} eq 'offset') {
             push @params, "int percuda_$p->{name}";
         }
         else {
@@ -151,8 +151,9 @@ sub generate ($self) {
 
     my @prologue;
     for my $i (0 .. $#axes) {
-        my $cuda = (qw(x y z))[ $#axes - $i ];
-        push @prologue, "int percuda_$axes[$i] = blockIdx.$cuda * blockDim.$cuda + threadIdx.$cuda;";
+        my $cuda  = (qw(x y z))[ $#axes - $i ];
+        my $block = $i < $#axes ? "(blockIdx.$cuda + percuda_offset_$axes[$i])" : "blockIdx.$cuda";
+        push @prologue, "int percuda_$axes[$i] = $block * blockDim.$cuda + threadIdx.$cuda;";
     }
     push @prologue, 'if (' . join(' || ', map { "percuda_$_ >= percuda_size_$_" } @axes) . ') return;';
     push @prologue, 'int percuda_scratch_i; float percuda_scratch_f; double percuda_scratch_d;' if $self->{check};

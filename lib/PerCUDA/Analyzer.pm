@@ -589,7 +589,9 @@ sub _analyze_writes ($self) {
 # of each array are passed by value:
 #
 #   percuda_kernel(<arrays and scalars in declaration order>,
-#                  size_x [, size_y [, size_z]], <inner dims of each array>)
+#                  size_x [, size_y [, size_z]],
+#                  offset_x [, offset_y] (all axes but the last),
+#                  <inner dims of each array>)
 
 #
 # With $check (check => 1), the outermost dimension of each array follows
@@ -604,6 +606,13 @@ sub kernel_params ($self, $check = 0) {
     }
     for my $d (0 .. $self->{dim} - 1) {
         push @params, { kind => 'size', axis => $d, type => 'i', name => "size_$AXES[$d]" };
+    }
+
+    # Block offsets of the axes on CUDA's y and z (all but the last Perl axis):
+    # gridDim.y and gridDim.z are limited to 65535, so Engine::GPU may launch
+    # a large grid in several chunks.
+    for my $d (0 .. $self->{dim} - 2) {
+        push @params, { kind => 'offset', axis => $d, type => 'i', name => "offset_$AXES[$d]" };
     }
     for my $i (0 .. $#{ $self->{args} }) {
         my $arg = $self->{args}[$i];
