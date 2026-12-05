@@ -593,8 +593,9 @@ among: the arrays the kernel reads that have at least as many dimensions as
 the grid, the other arrays with that many (in declaration order within
 each group; arrays with fewer dimensions only when no array has enough).
 When all of them are empty, C<run> dies instead of running no thread.
-So the output can come first and be passed empty, as in C<< run([], $in) >>. Give C<size> when the grid is not the shape of
-the first input, e.g. a kernel whose first input is a lookup table.
+So the output can come first and be passed empty, as in C<< run([], $in) >>.
+Give C<size> when the grid is not the shape of the first input, e.g. a
+kernel whose first input is a lookup table.
 
 =item C<returns>: array arguments returned by C<run> (default: every array
 the kernel writes, in declaration order; C<< returns => [] >> returns

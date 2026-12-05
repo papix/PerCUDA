@@ -86,8 +86,9 @@ Framework for Perl" (Fukumoto and Ishiura, IEICE Technical Report, 2014) and
         the grid, the other arrays with that many (in declaration order within
         each group; arrays with fewer dimensions only when no array has enough).
         When all of them are empty, `run` dies instead of running no thread.
-        So the output can come first and be passed empty, as in `run([], $in)`. Give `size` when the grid is not the shape of
-        the first input, e.g. a kernel whose first input is a lookup table.
+        So the output can come first and be passed empty, as in `run([], $in)`.
+        Give `size` when the grid is not the shape of the first input, e.g. a
+        kernel whose first input is a lookup table.
 
     - `returns`: array arguments returned by `run` (default: every array
     the kernel writes, in declaration order; `returns => []` returns

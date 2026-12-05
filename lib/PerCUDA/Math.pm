@@ -465,8 +465,8 @@ PerCUDA::Math - Math functions with identical results on the GPU and in Perl
 =head1 DESCRIPTION
 
 PerCUDA's own C<exp>, C<log>, C<sin>, C<cos>, C<atan2> and C<pow> (what C<**>
-with a non-integer exponent computes), used by both engines with C<< mode => 'exact' >> (see the C<mode> option in
-L<PerCUDA>).
+with a non-integer exponent computes), used by both engines with
+C<< mode => 'exact' >> (see the C<mode> option in L<PerCUDA>).
 
 CUDA's math functions are fast but cannot be reproduced outside the GPU:
 C<expf>, for one, uses a hardware approximation. These functions use only
