@@ -22,6 +22,7 @@ our @CARP_NOT = qw(PerCUDA::Engine PerCUDA::Kernel PerCUDA::Context);
 our $START_DIR = Cwd::getcwd();
 
 sub new ($class, %args) {
+    local $@;    # evals of the engines must not clobber the caller's $@
     for my $key (sort keys %args) {
         my $removed = PerCUDA::Data::removed_option($key);
         Carp::croak("PerCUDA: $removed") if $removed;

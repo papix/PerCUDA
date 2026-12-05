@@ -94,7 +94,8 @@ sub parse_attribute ($text, $package = "main") {
 sub _evaluate ($text, $package) {
     my $code =
           "package $package; use strict; no strict 'subs'; use warnings; no warnings 'reserved';"
-        . join('', map { "my sub $_ () { '$_' }" } qw(int float double))
+        . "my sub int :prototype(;\$) (\$v = undef) { defined \$v ? CORE::int(\$v) : 'int' }"
+        . join('', map { "my sub $_ :prototype() () { '$_' }" } qw(float double))
         . "; ($text)";
     local $@;
     my @list = eval $code;    ## no critic (ProhibitStringyEval)

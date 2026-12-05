@@ -131,7 +131,13 @@ sub bareword_double : GPU({ precision => double, returns => out, argument => [ o
     $out->[$i] = $in->[$i] / 3;
 }
 
+sub int_function : GPU({ size => [ int(7 / 2) ], argument => [ out => int ] }) ($out) {
+    my $i = thread_index();
+    $out->[$i] = $i;
+}
+
 subtest 'type names as barewords' => sub {
+    is int_function([]), [ 0, 1, 2 ], 'int(...) still calls Perl\'s int in an option';
     is [ PerCUDA::runner(\&bareword_types)->arguments ],         [ n => 'int', out => 'float' ], 'int and float';
     is [ PerCUDA::runner(\&bareword_types_in_list)->arguments ], [ n => 'int', out => 'float' ], 'in the list';
     is bareword_types(2, []),                                    [ 2, 2 ],                       'run';

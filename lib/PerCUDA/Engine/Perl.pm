@@ -258,10 +258,12 @@ sub _run_parallel ($self, $call, $layout, $results) {
     return 1;
 }
 
-# Stops the worker processes (and their children, which find their pipe closed
-# when they write) and waits for them, so that none is left as a zombie.
+# Stops the worker processes and waits for them, so that none is left as a
+# zombie. KILL, not TERM: a worker inherits the caller's signal handlers, which
+# must not run (they could exit through END blocks). Workers that those
+# started find their pipe closed when they write and die of SIGPIPE.
 sub _reap (@pids) {
-    kill 'TERM', @pids;
+    kill 'KILL', @pids;
     waitpid $_, 0 for @pids;
     return;
 }

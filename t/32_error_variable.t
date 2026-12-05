@@ -25,8 +25,13 @@ for my $engine (both_engines()) {
 }
 keeps 'configure(a context)' => sub { PerCUDA::configure(PerCUDA->context(engine => 'perl')) };
 
+sub k ($in, $out) { my $i = thread_index(); $out->[$i] = $in->[$i] }
+keeps "new (engine => $_)" => sub { PerCUDA->new(source => \&k, engine => $_) }
+    for both_engines();
+
 # the error of a bad call is still reported, not the old $@
 eval { die "boom\n" };
-like dies { PerCUDA::configure(engine => 'nope') }, qr/engine/, 'configure still reports its errors';
+like dies { PerCUDA::configure(engine => 'nope') },
+    qr/engine/, 'configure still reports its errors';
 
 done_testing;
