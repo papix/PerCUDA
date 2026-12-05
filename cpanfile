@@ -1,12 +1,17 @@
 requires 'perl', '5.040000';
 requires 'Carp';
+requires 'Config';
+requires 'Cwd';
 requires 'Digest::MD5';
 requires 'Exporter';
 requires 'File::Path';
 requires 'File::Spec';
 requires 'File::Temp';
 requires 'List::Util';
+requires 'POSIX';
 requires 'Scalar::Util';
+requires 'Storable';
+requires 'Symbol';
 requires 'parent';
 
 # Only the gpu engine needs it (https://github.com/papix/CUDA-DriverAPI);

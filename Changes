@@ -13,8 +13,9 @@ v0.0.1 2026-12-05T03:20:21Z
       thread index with my ($i, $j) = thread_index(); and the grid size with
       grid_size(), whose number of variables gives the grid's dimensions
     - Kernels are translated to CUDA C++, compiled with NVRTC through
-      CUDA::DriverAPI v0.0.1 or later, and cached on disk (a broken cache
-      entry is recompiled)
+      CUDA::DriverAPI v0.0.1 or later, and cached on disk (cache_dir,
+      $ENV{PERCUDA_CACHE_DIR}, $XDG_CACHE_HOME/percuda or
+      ~/.cache/percuda; a broken cache entry is recompiled)
     - Two engines with the same results: the GPU, and the perl interpreter
       when no GPU or CUDA::DriverAPI is available (or engine => 'perl', or
       $ENV{PERCUDA_ENGINE})
@@ -35,7 +36,7 @@ v0.0.1 2026-12-05T03:20:21Z
       array, dimension, index, kernel line and thread
     - Arrays are nested Perl arrays or PDL ndarrays (PDL stays optional);
       device arrays ($runner->array, PerCUDA::array) stay with the engine
-      between runs, with set, fill, copy_from, clone, get and synchronize
+      between runs, with set, fill, copy_from, clone and get
     - Reductions of device arrays (sum, min, max, argmin, argmax) in a fixed
       order, identical on both engines
     - random($seed, ...): a counter-based generator identical on both
@@ -50,5 +51,5 @@ v0.0.1 2026-12-05T03:20:21Z
       and reads memory coalesced
     - Examples in eg/ (matrix multiplication, Mandelbrot set, heat equation,
       Poisson CG, Gray-Scott, N-body, Ising model, Black-Scholes, Monte Carlo
-      option and pi, k-means), each checked against a known answer;
-      benchmarks in author/
+      option and pi, k-means); the research computations check their results
+      against a known answer; benchmarks in author/
