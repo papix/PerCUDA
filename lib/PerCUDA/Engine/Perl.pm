@@ -8,7 +8,7 @@ use Storable     ();
 use Scalar::Util qw(refaddr);
 use PerCUDA::Array;
 use PerCUDA::CodeGen::Perl;
-use PerCUDA::Data qw(zeros copy_array convert_array is_ndarray);
+use PerCUDA::Data qw(zeros copy_array convert_array is_ndarray store_ndarray);
 use PerCUDA::Math;
 use PerCUDA::Reduce;
 
@@ -33,26 +33,35 @@ sub name ($self) { return 'perl' }
 sub perl_source ($self) { return $self->{perl_source} }
 
 sub make_array ($self, $data, $dims, $rank, $type) {
-    my $nested = defined $data ? $self->_converted($data, $rank, $type) : zeros($dims);
+    my $nested = defined $data ? $self->_converted($data, $rank, $type, 'array data') : zeros($dims);
     return PerCUDA::Array->_new(engine => 'perl', type => $type, dims => $dims, data => $nested, owner => $self);
 }
 
 # A copy of a nested array or ndarray converted as the GPU stores it
-# (single precision rounding is skipped in mode => 'fast').
-sub _converted ($self, $data, $rank, $type) {
-    my $nested  = is_ndarray($data) ? $data->unpdl : $data;
-    my $convert = $type eq 'i' || ($type eq 'f' && ($self->{mode} // 'compat') ne 'fast');
-    return $convert ? convert_array($nested, $rank, $type) : copy_array($nested, $rank);
+# (single precision rounding is skipped in mode => 'fast'), with its shape
+# checked as the GPU engine does. $what names the data in an error.
+sub _converted ($self, $data, $rank, $type, $what) {
+    my $nested = is_ndarray($data) ? $data->unpdl : $data;
+    $type = 'd' if $type eq 'f' && ($self->{mode} // 'compat') eq 'fast';
+    return PerCUDA::Engine::attempt($what, sub { convert_array($nested, $rank, $type) });
 }
 
 # Device array contents, in place, as in PerCUDA::Engine::GPU.
 sub array_set ($self, $array, $data) {
-    @{ $array->{data} } = @{ $self->_converted($data, scalar @{ $array->{dims} }, $array->{type}) };
+    @{ $array->{data} } = @{ $self->_converted($data, scalar @{ $array->{dims} }, $array->{type}, 'set data') };
     return;
 }
 
+sub array_get ($self, $array, $into) {
+    my $copy = copy_array($array->{data}, scalar @{ $array->{dims} });
+    return $copy unless defined $into;
+    return store_ndarray($into, $copy, $array->{dims}) if is_ndarray($into);
+    @$into = @$copy;
+    return $into;
+}
+
 sub array_fill ($self, $array, $value) {
-    my ($converted) = @{ $self->_converted([$value], 1, $array->{type}) };
+    my ($converted) = @{ $self->_converted([$value], 1, $array->{type}, 'fill value') };
     my sub filled ($dims) {
         return [ ($converted) x $dims->[0] ] if @$dims == 1;
         my @inner = @{$dims}[ 1 .. $#$dims ];
@@ -83,11 +92,9 @@ sub reduce ($self, $array, $op) {
 sub run ($self, @values) {
     my $layout = $self->layout(\@values);
     my @call   = @values;
-    my %ndarray_out;    # index => nested array to store back into the caller's ndarray
     for my $i (sort { $a <=> $b } keys %{ $layout->{arrays} }) {
         my $arg = $self->{args}[$i];
         my ($dims, $empty, $ndarray) = @{ $layout->{arrays}{$i} }{qw(dims empty ndarray)};
-        my $returned = $self->{is_returned}{ $arg->{name} };
 
         # A device array holds a nested array already converted to its type,
         # used in place.
@@ -104,36 +111,28 @@ sub run ($self, @values) {
         # into one (a copy). This is slow, but only on the perl engine.
         my $value = $ndarray && !$empty && !$overwritten ? $values[$i]->unpdl : $values[$i];
 
-        # The GPU sees the values as converted to the declared type, and only
-        # returned arrays are copied back to the caller.
-        my $convert = $arg->{type} eq 'i' || ($arg->{type} eq 'f' && ($self->{mode} // 'compat') ne 'fast');
-        my $converted =
-              $empty || $overwritten        ? zeros($dims)
-            : $convert                      ? convert_array($value, $arg->{rank}, $arg->{type})
-            : $ndarray                      ? $value
-            : $arg->{written} && !$returned ? copy_array($value, $arg->{rank})
-            :                                 undef;
-        next unless $converted;
-        if ($returned && $ndarray) {
-            $call[$i] = $ndarray_out{$i} = $converted;
-        }
-        elsif ($returned) {
-            @{ $values[$i] } = @$converted;    # updated in place, like the GPU engine
-        }
-        else {
-            $call[$i] = $converted;
-        }
+        # The GPU sees the values as converted to the declared type, in a
+        # buffer of its own for every argument: so does the kernel here. The
+        # same array passed twice cannot be read where it is written. A
+        # returned array is stored back into the caller's after the run.
+        $call[$i] =
+            $empty || $overwritten
+            ? zeros($dims)
+            : $self->_converted($value, $arg->{rank}, $arg->{type}, "argument '$arg->{name}'");
     }
     my @results = map { $self->{index}{$_} } @{ $self->{returns} };
     if (!$self->_run_parallel(\@call, $layout, \@results)) {
         $self->{code}->(@call, @{ $layout->{grid} });
     }
 
-    for my $i (keys %ndarray_out) {
-        my $ndarray = $values[$i];
-        my $result  = PDL->pdl($ndarray->type, $ndarray_out{$i});
-        $ndarray->reshape(reverse @{ $layout->{arrays}{$i}{dims} });
-        $ndarray .= $result;
+    # Like the GPU engine, nothing is stored back when the kernel dies.
+    for my $i (grep { $layout->{arrays}{$_} && !$layout->{arrays}{$_}{device} } @results) {
+        if ($layout->{arrays}{$i}{ndarray}) {
+            store_ndarray($values[$i], $call[$i], $layout->{arrays}{$i}{dims});
+        }
+        else {
+            @{ $values[$i] } = @{ $call[$i] };    # updated in place, like the GPU engine
+        }
     }
     return map { $values[$_] } @results;
 }

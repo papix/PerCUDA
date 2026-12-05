@@ -2,15 +2,13 @@ package PerCUDA::Array;
 use v5.40;
 use Carp          ();
 use Scalar::Util  qw(blessed looks_like_number);
-use PerCUDA::Data qw(is_ndarray type_name);
+use PerCUDA::Data qw(is_ndarray ndarray_has_type pdl_type type_name);
 
-our @CARP_NOT = qw(PerCUDA::Engine PerCUDA::Engine::GPU PerCUDA::Engine::Perl);
+our @CARP_NOT = qw(PerCUDA::Engine PerCUDA::Engine::GPU PerCUDA::Engine::Perl PerCUDA::Data);
 
 # An array that stays with an engine between runs: in device memory for the
 # gpu engine, as a nested array already converted to its type for the perl
 # engine. Created by PerCUDA->array; passed to run in place of an array.
-
-my %TYPE = (i => 'i32', f => 'f32', d => 'f64');
 
 sub _new ($class, %args) {
     return bless {%args}, $class;    # engine, type, dims, and buffer (gpu) or data (perl)
@@ -25,21 +23,22 @@ sub engine ($self) { return $self->{engine} }
 # returned arrays.
 sub get ($self, %args) {
     my $into = $args{into};
-    if ($self->{engine} eq 'gpu') {
-        return $self->{buffer}->read_array(type => $TYPE{ $self->{type} }, dims => $self->{dims}, into => $into)
-            if defined $into;
-        return $self->{buffer}->read_array(type => $TYPE{ $self->{type} }, dims => $self->{dims});
+    if (defined $into) {
+        if (is_ndarray($into)) {
+            Carp::croak('PerCUDA: into must have the matching type (an '
+                    . $self->type
+                    . ' array needs a '
+                    . pdl_type($self->{type})
+                    . ' ndarray, not a '
+                    . $into->type . ' one)')
+                unless ndarray_has_type($into, $self->{type});
+        }
+        else {
+            Carp::croak('PerCUDA: into must be a nested array reference or an ndarray of the matching type')
+                unless ref $into eq 'ARRAY';
+        }
     }
-    my $copy = _copy($self->{data}, scalar @{ $self->{dims} });
-    return $copy unless defined $into;
-    if (is_ndarray($into)) {
-        my $result = PDL->pdl($into->type, $copy);
-        $into->reshape(reverse @{ $self->{dims} });
-        $into .= $result;
-        return $into;
-    }
-    @$into = @$copy;
-    return $into;
+    return $self->{owner}->array_get($self, $into);
 }
 
 # Replaces the contents in place with a nested array or ndarray of the same
@@ -100,11 +99,6 @@ sub _index ($self, $flat) {
         $flat = int($flat / $dim);
     }
     return \@index;
-}
-
-sub _copy ($ref, $rank) {
-    return [@$ref] if $rank == 1;
-    return [ map { _copy($_, $rank - 1) } @$ref ];
 }
 
 1;

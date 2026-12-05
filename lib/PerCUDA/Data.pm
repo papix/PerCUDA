@@ -4,8 +4,11 @@ use Carp ();
 use Exporter 'import';
 use Scalar::Util qw(blessed);
 
-our @EXPORT_OK =
-    qw(shape zeros copy_array convert_array int32 is_ndarray ndarray_has_type type_code type_name removed_option);
+our @EXPORT_OK = qw(shape zeros copy_array convert_array int32 is_ndarray ndarray_has_type
+    type_code type_name removed_option check_ndarray store_ndarray int_ndarray pdl_type);
+
+# Errors point at the caller of the public method, not at the helpers.
+our @CARP_NOT = qw(PerCUDA PerCUDA::Engine PerCUDA::Engine::GPU PerCUDA::Engine::Perl PerCUDA::Array);
 
 # Options that no longer exist, with what to do instead; every entry point
 # (new, :GPU options, context, configure) reports them the same way.
@@ -37,6 +40,9 @@ sub is_ndarray ($value) { return blessed $value && $value->isa('PDL') }
 
 # Whether an ndarray holds the PerCUDA type $type (long, float or double).
 sub ndarray_has_type ($ndarray, $type) { return $ndarray->type eq $PDL_TYPE{$type} }
+
+# The PDL type name of a PerCUDA type code.
+sub pdl_type ($type) { return $PDL_TYPE{$type} }
 
 # Dimensions of a rectangular nested array, following the first element down
 # to $rank levels, outermost first. For a PDL ndarray this is the reverse of
@@ -85,15 +91,65 @@ sub int32 (@values) {
 }
 
 # Copy of a nested array with every element converted the way the GPU stores
-# it: as int32 for i, rounded to single precision for f, as is for d.
+# it: as int32 for i, rounded to single precision for f, as a double for d
+# (as CUDA::DriverAPI's SvNV: undef and text that is not a number give 0).
+# The shape is checked in the same pass, with the messages of
+# CUDA::DriverAPI's write_array (which the GPU engine reports): the first path
+# down the array gives the size of each level; a row of another size,
+# something that is not an array reference where a row is expected and a
+# reference in place of a number are errors. Dies with the message, without
+# a location.
 sub convert_array ($ref, $rank, $type) {
-    if ($rank == 1) {
-        no warnings 'uninitialized';
-        return [ unpack 'f*', pack 'f*', @$ref ] if $type eq 'f';
-        return [ int32(@$ref) ]                  if $type eq 'i';
-        return [@$ref];
+    die "Expected an array reference\n" unless ref $ref eq 'ARRAY';
+    return _convert($ref, 1, $rank, $type, [], '');
+}
+
+sub _convert ($node, $level, $rank, $type, $size, $path) {
+    if ($level == $rank) {
+        if (grep { ref } @$node) {
+            my ($k) = grep { ref $node->[$_] } 0 .. $#$node;
+            die "Element $path\[$k] is a reference, not a number\n";
+        }
+        no warnings qw(uninitialized numeric);
+        return [ unpack 'f*', pack 'f*', @$node ] if $type eq 'f';
+        return [ int32(@$node) ]                  if $type eq 'i';
+        return [ unpack 'd*', pack 'd*', @$node ];
     }
-    return [ map { convert_array($_, $rank - 1, $type) } @$ref ];
+    my @rows;
+    for my $k (0 .. $#$node) {
+        my $row = $node->[$k];
+        die "Element $path\[$k] is not an array reference\n" unless ref $row eq 'ARRAY';
+        $size->[$level] //= @$row;
+        die "Row $path\[$k] has " . @$row . " elements, expected $size->[$level]\n" if @$row != $size->[$level];
+        push @rows, _convert($row, $level + 1, $rank, $type, $size, "$path\[$k]");
+    }
+    return \@rows;
+}
+
+# PDL bad values are not supported: the GPU would take the raw bad value and
+# the perl engine a 0, so an ndarray that holds any is refused.
+sub check_ndarray ($ndarray, $what) {
+    Carp::croak("PerCUDA: $what holds PDL bad values, which are not supported (replace them first)")
+        if $ndarray->badflag && $ndarray->nbad;
+    return;
+}
+
+# A copy of a floating point ndarray as a long one, with the values the
+# documented way: the low 32 bits of the truncated number (see int32), as for
+# nested arrays, where a C cast would give INT_MIN beyond the range.
+sub int_ndarray ($ndarray) {
+    my $long = PDL->pdl(PDL::Type->new('long'), [ int32(@{ $ndarray->flat->unpdl }) ]);
+    return $long->reshape($ndarray->dims);
+}
+
+# Stores a nested array of dims $dims (outermost first) into the caller's
+# ndarray, converting to its type. The ndarray is only reshaped when it does
+# not have the dims (an empty one): reshaping a view (a slice, a transposed
+# ndarray) would detach it from its parent, and the results would be lost.
+sub store_ndarray ($ndarray, $nested, $dims) {
+    $ndarray->reshape(reverse @$dims) if join(',', reverse $ndarray->dims) ne join(',', @$dims);
+    $ndarray .= PDL->pdl($ndarray->type, $nested);
+    return $ndarray;
 }
 
 1;

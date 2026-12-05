@@ -5,7 +5,7 @@ use Carp         ();
 use Scalar::Util qw(blessed refaddr);
 use PerCUDA::Array;
 use PerCUDA::CodeGen::CUDA;
-use PerCUDA::Data qw(int32 ndarray_has_type);
+use PerCUDA::Data qw(int32 ndarray_has_type is_ndarray int_ndarray store_ndarray);
 use PerCUDA::Compiler;
 use PerCUDA::Reduce;
 
@@ -19,6 +19,10 @@ my %SIZE  = (i => 4,     f => 4,     d => 8);
 my %BLOCK = (1 => [ 256, 1, 1 ], 2 => [ 32, 8, 1 ], 3 => [ 32, 4, 2 ]);    # CUDA x, y, z
 
 sub init ($self) {
+    return PerCUDA::Engine::guard(sub { $self->_init });
+}
+
+sub _init ($self) {
 
     # context, source, precision, cache_dir
     $self->init_storage;
@@ -93,9 +97,13 @@ sub devices ($class) {
     return map { $class->device_info($_) } grep { defined } map { $class->context_available($_) } 0 .. $count - 1;
 }
 
-sub device ($self) { return $self->device_info($self->{context}) }
+sub device ($self) {
+    return PerCUDA::Engine::guard(sub { $self->device_info($self->{context}) });
+}
 
-sub synchronize ($self) { $self->{context}->synchronize; return }
+sub synchronize ($self) {
+    return PerCUDA::Engine::guard(sub { $self->{context}->synchronize; return });
+}
 
 # Device buffer of argument $i, reused while its size does not change.
 sub _buffer ($self, $i, $size) {
@@ -103,6 +111,17 @@ sub _buffer ($self, $i, $size) {
     return $buf if $buf && $buf->size == $size;
     undef $self->{buffers}{$i};    # free the old one first
     return $self->{buffers}{$i} = $self->{context}->buffer(size => $size);
+}
+
+# Copies a nested array or ndarray to the start of $buffer as $type. The
+# driver checks the shape of a nested array; its message is reported like the
+# perl engine's, naming $what. An ndarray is copied as is, so a floating point
+# one for an int is converted first, to the low 32 bits the driver (and the
+# perl engine) store for nested arrays, instead of its C cast.
+sub _upload ($self, $buffer, $data, $type, $rank, $what) {
+    $data = int_ndarray($data) if $type eq 'i' && is_ndarray($data) && $data->type =~ /\A(?:float|double)\z/;
+    PerCUDA::Engine::attempt($what, sub { $buffer->write_array($data, type => $TYPE{$type}, rank => $rank) });
+    return;
 }
 
 sub _launch ($self, $slot, $name, $args, $config) {
@@ -116,15 +135,14 @@ sub _launch ($self, $slot, $name, $args, $config) {
     return $kernel->() unless $slot->{from_cache};
 
     # The driver loads a cached image on its first use, so a broken cache
-    # entry fails here: compile again and retry once.
+    # entry fails here, with whichever error the damage causes (an invalid
+    # image, or even out of memory when looking up the kernel): compile again
+    # and retry once.
     my $ok  = eval { $kernel->(); 1 };
     my $err = $@;
     $slot->{from_cache} = 0;
     return if $ok;
-    my $code = blessed $err && $err->isa('CUDA::DriverAPI::Error') ? $err->name : '';
-    die $err
-        unless $code =~
-        /\ACUDA_ERROR_(?:INVALID_IMAGE|INVALID_PTX|INVALID_SOURCE|NO_BINARY_FOR_GPU|UNSUPPORTED_PTX_VERSION)\z/;
+    die $err unless blessed $err && $err->isa('CUDA::DriverAPI::Error');
     $slot->{program} = $self->{compiler}->compile($slot->{source});
     $slot->{kernels} = {};
     $kernel->();
@@ -133,6 +151,10 @@ sub _launch ($self, $slot, $name, $args, $config) {
 
 # Reduces a device array (see PerCUDA::Reduce). Returns (value, flat index).
 sub reduce ($self, $array, $op) {
+    return PerCUDA::Engine::guard(sub { $self->_reduce($array, $op) });
+}
+
+sub _reduce ($self, $array, $op) {
     my $type = $array->{type};
     my $n    = 1;
     $n *= $_ for @{ $array->{dims} };
@@ -164,6 +186,10 @@ sub reduce ($self, $array, $op) {
 }
 
 sub make_array ($self, $data, $dims, $rank, $type) {
+    return PerCUDA::Engine::guard(sub { $self->_make_array($data, $dims, $rank, $type) });
+}
+
+sub _make_array ($self, $data, $dims, $rank, $type) {
     my $bytes = $SIZE{$type};
     $bytes *= $_ for @$dims;
     my $buffer = $self->{context}->buffer(size => $bytes || 1);
@@ -171,7 +197,7 @@ sub make_array ($self, $data, $dims, $rank, $type) {
         $buffer->fill(0);
     }
     elsif ($bytes) {
-        $buffer->write_array($data, type => $TYPE{$type}, rank => $rank);
+        $self->_upload($buffer, $data, $type, $rank, 'array data');
     }
     return PerCUDA::Array->_new(engine => 'gpu', type => $type, dims => $dims, buffer => $buffer, owner => $self);
 }
@@ -180,11 +206,28 @@ sub make_array ($self, $data, $dims, $rank, $type) {
 # array or ndarray of the array's shape, fill sets every element, copy copies
 # another device array of the same type and shape.
 sub array_set ($self, $array, $data) {
-    $array->{buffer}->write_array($data, type => $TYPE{ $array->{type} }, rank => scalar @{ $array->{dims} });
-    return;
+    return PerCUDA::Engine::guard(
+        sub {
+            $self->_upload($array->{buffer}, $data, $array->{type}, scalar @{ $array->{dims} }, 'set data');
+            return;
+        }
+    );
+}
+
+sub array_get ($self, $array, $into) {
+    return PerCUDA::Engine::guard(
+        sub {
+            my @args = (type => $TYPE{ $array->{type} }, dims => $array->{dims});
+            return $array->{buffer}->read_array(@args, defined $into ? (into => $into) : ());
+        }
+    );
 }
 
 sub array_fill ($self, $array, $value) {
+    return PerCUDA::Engine::guard(sub { $self->_array_fill($array, $value) });
+}
+
+sub _array_fill ($self, $array, $value) {
     my $n = 1;
     $n *= $_ for @{ $array->{dims} };
     return unless $n;
@@ -204,6 +247,10 @@ sub array_fill ($self, $array, $value) {
 }
 
 sub array_copy ($self, $to, $from) {
+    return PerCUDA::Engine::guard(sub { $self->_array_copy($to, $from) });
+}
+
+sub _array_copy ($self, $to, $from) {
     Carp::croak('PerCUDA: cannot copy between device arrays on different devices')
         if $to->{buffer}->device->ordinal != $from->{buffer}->device->ordinal;
     $to->{buffer}->copy_from($from->{buffer});
@@ -211,6 +258,10 @@ sub array_copy ($self, $to, $from) {
 }
 
 sub run ($self, @values) {
+    return PerCUDA::Engine::guard(sub { $self->_run(@values) });
+}
+
+sub _run ($self, @values) {
     my $layout = $self->layout(\@values);
     my $grid   = $layout->{grid};
 
@@ -246,7 +297,7 @@ sub run ($self, @values) {
         elsif ($bytes) {
 
             # a nested array is converted in C; an ndarray is copied as is
-            $buf{$i}->write_array($values[$i], type => $TYPE{ $arg->{type} }, rank => $arg->{rank});
+            $self->_upload($buf{$i}, $values[$i], $arg->{type}, $arg->{rank}, "argument '$arg->{name}'");
         }
     }
 
@@ -299,9 +350,7 @@ sub run ($self, @values) {
         my $type = $self->{args}[$i]{type};
         if ($layout->{arrays}{$i}{ndarray} && !ndarray_has_type($values[$i], $type)) {
             my $nested = $buf{$i}->read_array(type => $TYPE{$type}, dims => $layout->{arrays}{$i}{dims});
-            my $result = PDL->pdl($values[$i]->type, $nested);
-            $values[$i]->reshape(reverse @{ $layout->{arrays}{$i}{dims} });
-            $values[$i] .= $result;
+            store_ndarray($values[$i], $nested, $layout->{arrays}{$i}{dims});
             push @results, $values[$i];
             next;
         }
