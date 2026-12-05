@@ -250,7 +250,7 @@ sub _install ($pkg, $cv, $attribute) {
         }
         return $runner;
     };
-    $kernel = sub (@values) { return $build->()->run(@values) };
+    $kernel = sub (@values) { PerCUDA::_not_in_thread(); return $build->()->run(@values) };
 
     # the sub keeps a prototype given with :prototype(...)
     my $prototype = prototype $cv;

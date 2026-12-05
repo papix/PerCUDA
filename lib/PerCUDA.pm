@@ -21,7 +21,22 @@ our @CARP_NOT = qw(PerCUDA::Engine PerCUDA::Kernel PerCUDA::Context);
 # by the path perl compiled them from, which may be relative to it.
 our $START_DIR = Cwd::getcwd();
 
+# Runners, :GPU subs and CUDA objects belong to the interpreter that made
+# them: perl clones them into a thread, where they cannot work (the kernel
+# tables are keyed by address, and CUDA objects are not thread-safe). So a
+# thread gets a clear error instead of an internal one.
+my $IN_THREAD = 0;
+
+sub CLONE { $IN_THREAD = 1; return }
+
+sub _not_in_thread () {
+    Carp::croak('PerCUDA: ithreads are not supported: use PerCUDA in the main thread (or fork: perl_processes)')
+        if $IN_THREAD;
+    return;
+}
+
 sub new ($class, %args) {
+    _not_in_thread();
     local $@;    # evals of the engines must not clobber the caller's $@
     _check_options({ map { $_ => $args{$_} } grep { $_ ne '_context' } keys %args }, '', 'source');
 
@@ -341,6 +356,7 @@ sub _function_args (@args) {
 # $runner->array: on the runner's engine. array(...) as a function: on the
 # engine of the caller's configuration (configure), like its :GPU subs.
 sub array (@args) {
+    _not_in_thread();
     my $self = $args[0];
     if (Scalar::Util::blessed($self) && $self->isa(__PACKAGE__)) {
         shift @args;
@@ -354,6 +370,7 @@ sub array (@args) {
 # nothing on the perl engine. $runner->synchronize, or as a function for the
 # caller's configuration.
 sub synchronize (@args) {
+    _not_in_thread();
     my $self = $args[0];
     if (Scalar::Util::blessed($self) && $self->isa(__PACKAGE__)) {
         $self->{engine}->synchronize;
@@ -392,6 +409,7 @@ sub import ($class, @tags) {
 # Options of the caller's :GPU subs and of array(), decided at run time:
 # PerCUDA::configure(engine => $engine, precision => 'double').
 sub configure (@options) {
+    _not_in_thread();
     local $@;    # loading modules must not clobber the caller's $@
     require PerCUDA::Kernel;
     return PerCUDA::Kernel->configure(scalar caller, _function_args(@options));
@@ -399,12 +417,14 @@ sub configure (@options) {
 
 # The runner behind a :GPU sub, e.g. for ->array, ->arguments or ->cuda_source.
 sub runner (@args) {
+    _not_in_thread();
     my ($code) = _function_args(@args);
     require PerCUDA::Kernel;
     return PerCUDA::Kernel->runner_of($code);
 }
 
 sub context ($class, %defaults) {
+    _not_in_thread();
     require PerCUDA::Context;
     return PerCUDA::Context->new(%defaults);
 }
@@ -541,6 +561,7 @@ sub perl_source ($self) {
 }
 
 sub run ($self, @values) {
+    _not_in_thread();
     my $want = @{ $self->{arguments} };
 
     # Named when the first value is a string that is not a number, or is the
@@ -1052,6 +1073,38 @@ parentheses of C<:GPU(...)>), more attributes with or without a colon
 (C<sub f :GPU lvalue (...)>), and a package-qualified name (C<sub Other::f
 :GPU (...)> installs the sub in C<Other>, which must C<use PerCUDA> too). A
 prototype given with C<:prototype(...)> stays on the sub.
+
+=head1 THREADS, FORKS AND KERNEL FAULTS
+
+=over 4
+
+=item ithreads
+
+ithreads are not supported. A runner, a C<:GPU> sub or a context used inside
+a thread (the interpreter clones them there) dies with
+C<PerCUDA: ithreads are not supported: use PerCUDA in the main thread ...>;
+the main thread is not affected. Run kernels in the main thread, or use
+C<perl_processes> (processes, not threads) for parallel work on the perl
+engine.
+
+=item fork
+
+A forked child cannot use the GPU once the parent has used it (a CUDA
+limitation): it dies with C<CUDA objects cannot be used in a forked child
+process; call CUDA::DriverAPI->device there>. Fork before the first use of the
+GPU, and let each child make its own runners, or use the perl engine in the
+children. The perl engine can be used after a fork. C<perl_processes> manages
+its own workers and is not affected.
+
+=item kernel faults
+
+A GPU kernel that faults (an illegal memory access, say, which C<check =E<gt> 1>
+turns into an ordinary error) leaves CUDA in a sticky error state: C<run>
+dies, and so does every later call on the GPU in that process, in every runner
+and device array of the device, because all runners for a device share one
+CUDA context. Only a new process recovers; the perl engine is not affected.
+
+=back
 
 =head1 STRING KERNELS
 

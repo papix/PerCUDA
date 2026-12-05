@@ -11,6 +11,7 @@ our @CARP_NOT = qw(PerCUDA PerCUDA::Engine);
 # once, and device arrays can be made without a kernel.
 
 sub new ($class, %defaults) {
+    PerCUDA::_not_in_thread();
     local $@;    # loading and building must not clobber the caller's $@
     PerCUDA::_check_options(\%defaults);
     my $engine  = $defaults{engine} // PerCUDA::default_engine();
