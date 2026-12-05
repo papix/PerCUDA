@@ -635,6 +635,12 @@ engine (`engine => 'gpu'` croaks with the reason). CUDA::DriverAPI
 v0.0.1 or later is required (its object API, `CUDA::DriverAPI->device`);
 older development versions are reported as such. [PDL](https://metacpan.org/pod/PDL) is optional.
 
+The perl engine needs a perl with 64-bit integers (`perl -V:ivsize` gives 8;
+PerCUDA dies when loaded on any other perl). Its exact match with the GPU also
+assumes that Perl numbers are doubles, as in a default build: on a perl built
+with `-Duselongdouble` or `-Dusequadmath`, its results may differ from the
+GPU in the last digits.
+
 # VERSIONING
 
 Versions follow [Semantic Versioning](https://semver.org/), written as

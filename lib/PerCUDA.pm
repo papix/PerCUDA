@@ -1323,6 +1323,12 @@ engine (C<< engine => 'gpu' >> croaks with the reason). CUDA::DriverAPI
 v0.0.1 or later is required (its object API, C<< CUDA::DriverAPI->device >>);
 older development versions are reported as such. L<PDL> is optional.
 
+The perl engine needs a perl with 64-bit integers (C<perl -V:ivsize> gives 8;
+PerCUDA dies when loaded on any other perl). Its exact match with the GPU also
+assumes that Perl numbers are doubles, as in a default build: on a perl built
+with C<-Duselongdouble> or C<-Dusequadmath>, its results may differ from the
+GPU in the last digits.
+
 =head1 VERSIONING
 
 Versions follow L<Semantic Versioning|https://semver.org/>, written as

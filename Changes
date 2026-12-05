@@ -16,9 +16,10 @@ v0.0.1 2026-12-05T03:20:21Z
       CUDA::DriverAPI v0.0.1 or later, and cached on disk (cache_dir,
       $ENV{PERCUDA_CACHE_DIR}, $XDG_CACHE_HOME/percuda or
       ~/.cache/percuda; a broken cache entry is recompiled)
-    - Two engines with the same results: the GPU, and the perl interpreter
-      when no GPU or CUDA::DriverAPI is available (or engine => 'perl', or
-      $ENV{PERCUDA_ENGINE})
+    - Two engines: the GPU, and the perl interpreter when no GPU or
+      CUDA::DriverAPI is available (or engine => 'perl', or
+      $ENV{PERCUDA_ENGINE}); how closely their results match depends on mode
+      (below); the perl engine needs a perl with 64-bit integers
     - Kernel ints wrap around at 32 bits and float to int conversions
       saturate (nan as 0) identically on both engines, except that
       mode => 'fast' skips the saturating conversions (and the wrap) on the
