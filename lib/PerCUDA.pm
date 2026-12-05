@@ -891,7 +891,8 @@ arguments in Numba's C<@cuda.jit>:
     my $t      = table([], 2);              # [ [ 0, 1, 2 ], [ 10, 11, 12 ] ]
 
 The hash is evaluated when the sub is compiled, so its values are literals
-(barewords are strings), not variables. Options known only at run time (an
+(barewords are strings, including the type names C<int>, C<float> and C<double>, as in
+C<< :GPU({ argument => [ n => int ] }) >>), not variables. Options known only at run time (an
 engine from C<@ARGV>, say) go to C<configure>, which sets them
 for all the C<:GPU> subs of the package; C<array> makes device
 arrays to match:
@@ -928,6 +929,13 @@ C<< runner(\&scale) >> returns it, e.g. for C<< ->array >>,
 C<< ->arguments >> or C<< ->cuda_source >>, and
 C<< PerCUDA->new(source => \&scale, ...) >> makes another one from the
 attribute and the options given (which take precedence).
+
+The declaration may be written as Perl allows: comments and line breaks
+between the name, the attributes, the signature and the block (and inside the
+parentheses of C<:GPU(...)>), more attributes with or without a colon
+(C<sub f :GPU lvalue (...)>), and a package-qualified name (C<sub Other::f
+:GPU (...)> installs the sub in C<Other>, which must C<use PerCUDA> too). A
+prototype given with C<:prototype(...)> stays on the sub.
 
 =head1 STRING KERNELS
 
