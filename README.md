@@ -527,7 +527,7 @@ references):
 
     perl eg/heat.pl [gpu|perl] [n] [steps]              # heat equation, FTCS
     perl eg/poisson-cg.pl [gpu|perl] [n] [tolerance]    # Poisson, conjugate gradient
-    perl eg/gray-scott.pl [gpu|perl] [n] [steps] [image.pgm] [feed] [kill]    # reaction-diffusion
+    perl eg/gray-scott.pl [gpu|perl] [n] [steps] [image.pgm] [F] [k]    # reaction-diffusion
     perl eg/nbody.pl [gpu|perl] [bodies] [steps] [dt]   # gravity, leapfrog
     perl eg/ising.pl [gpu|perl] [L] [sweeps] [T ...]    # Ising model, Metropolis
     perl eg/black-scholes.pl [gpu|perl] [options] [seed]    # option pricing, closed form
