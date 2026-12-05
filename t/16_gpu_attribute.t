@@ -210,7 +210,11 @@ subtest 'configure' => sub {
         engine => 'perl',
         source => sub ($t, $in, $out) { my $x = thread_index(); $out->[$x] = $in->[$x] + $t->[0][0] }
     );
-    is scalar $grid->run([ [] ], [ 1, 2 ], []), [ 1, 2 ], 'an array with an empty row is not the grid';
+
+    # [[]] has no elements: it is empty, so it is not the grid, and it takes the
+    # grid's shape (which a 1-D grid cannot give a 2-D array)
+    like dies { $grid->run([ [] ], [ 1, 2 ], []) }, qr/cannot infer the shape of empty array 't'/,
+        'an array with an empty row is empty, and not the grid';
 };
 
 {

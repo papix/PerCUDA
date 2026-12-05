@@ -170,13 +170,21 @@ Framework for Perl" (Fukumoto and Ishiura, IEICE Technical Report, 2014) and
     reverse of `$ndarray->dims`: `$a->[$i][$j]` in a kernel is
     `$ndarray->at($j, $i)`. The GPU engine copies ndarrays without any
     per-element conversion, which makes it many times faster than nested arrays
-    (see ["PERFORMANCE"](#performance)); an input ndarray of another type is converted. A
-    returned ndarray is reshaped and filled in place, fastest when it has the
+    (see ["PERFORMANCE"](#performance)); an input ndarray of another type is converted as a
+    nested array would be (a `float` or `double` ndarray for an `int` argument
+    keeps the low 32 bits of each value). A
+    returned ndarray is filled in place, fastest when it has the
     type of its argument (`long`, `float` or `double` for `int`, `float` or
     `double`); one of another type receives the values converted to its own
-    type. An empty one takes the shape of the grid. The perl engine
+    type, and a view (a `slice` or `xchg`) writes through to its parent. An
+    empty one takes the shape of the grid. Bad values are not supported: an
+    ndarray holding one makes `run` croak. The perl engine
     accepts ndarrays too, but unpacks them into nested arrays. PDL is never
     loaded by PerCUDA itself.
+
+    Nested arrays must be rectangular: rows of different lengths, or a different
+    number of dimensions than the kernel uses, make `run` croak on both engines.
+    An array without elements (`[]`, `[[], []]`) counts as empty.
 
 - `$runner->array($nested_or_ndarray, type => $type)`
 - `$runner->array(type => $type, dims => \@dims)`
