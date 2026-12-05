@@ -9,10 +9,11 @@ use PerCUDA;
 # runs on every available engine and must give the expected values, which
 # are the GPU's.
 
-my $INF     = 9**9**9;
-my $NAN     = -sin($INF);
-my $INT_MAX = 2147483647;
-my $INT_MIN = -2147483648;
+my $INF           = 9**9**9;
+my $NAN           = -sin($INF);
+my $INT_MAX       = 2147483647;
+my $INT_MIN       = -2147483648;
+my $NEGATIVE_ZERO = unpack 'd', pack 'Q', 1 << 63;
 my sub i32 ($v) { return (($v + 2**31) % 2**32) - 2**31 }
 
 my sub run_kernel ($engine, $source, $in, %opt) {
@@ -106,6 +107,23 @@ my @CASES = (
         expect => [ $INF, 1 ],
     },
     {
+        name   => '(-0.0) ** n keeps the sign of zero',
+        types  => [ in => 'f', out => 'f' ],
+        source =>
+            'my $x = thread_index(); my $v = $in->[$x]; my $n = -3; $out->[$x] = $v ** -3 + $v ** $n * 0.5 + $v ** 3;',
+        in     => [ $NEGATIVE_ZERO, 0 ],
+        expect => [ -$INF,          $INF ],
+    },
+    {
+        name   => 'foreach bounds convert floats like the GPU: saturated, nan as 0',
+        types  => [ in => 'f', out => 'i' ],
+        source => 'my $x = thread_index(); my $v = $in->[$x]; my $s = 0;'
+            . ' for my $i ($v .. 3) { $s++; last if $s > 4; }'
+            . ' for my $i (2147483646 .. $v) { $s += 10; last if $s > 40; } $out->[$x] = $s;',
+        in     => [ $INF, $NAN, 1e10, -$INF, 2147483647 ],
+        expect => [ 20,   4,    20,   5,     20 ],
+    },
+    {
         name   => 'compound assignments and ++ evaluate the element once',
         source => 'my $x = thread_index(); if ($x == 0) { my $k = 0; $out->[$k++] += 5; $out->[$k++]++;'
             . ' $out->[$k++] ||= 7; $out->[3] = $k; }',
@@ -186,6 +204,11 @@ subtest 'rejected literals and expressions' => sub {
     local $SIG{__WARN__} = sub { push @warnings, @_ };
     like fails('my $x = thread_index(); $out->[$x] = 0x1_0000_0000;'), qr/does not fit in 32 bits/, 'hex 2**32';
     is \@warnings, [], 'without a portability warning';
+    like fails('my $x = thread_index(); $out->[$x] = 0x1234567890abcdef12;'), qr/does not fit in 32 bits/,
+        'hex of 17+ digits';
+    like fails('my $x = thread_index(); $out->[$x] = 0b' . ('1' x 70) . ';'), qr/does not fit in 32 bits/,
+        'binary of 70 digits';
+    is \@warnings, [], 'without an overflow warning';
     like fails('my $x = thread_index(); $out->[$x] = 09;'),           qr/illegal octal digit/, 'octal 09';
     like fails('my $x = thread_index(); $out->[$x] = 1 < $x < 3;'),   qr/chained comparisons/, 'a < b < c';
     like fails('my $x = thread_index(); $out->[$x] = 1 == $x == 1;'), qr/chained comparisons/, 'a == b == c';

@@ -336,7 +336,17 @@ sub safe_log ($v) { return $v > 0 ? log($v) : $v == 0 ? -$INF : $NAN }
 
 # x ** n by repeated squaring, in the same order and precision as
 # percuda_powi_* in the generated CUDA code.
+my $NEGATIVE_ZERO = unpack 'd', pack 'Q', 1 << 63;
+
+# A zero base is handled apart: perl multiplies 1.0 by -0.0 as integers and
+# loses the sign, while the GPU keeps it (-0.0 ** 3 is -0.0, -0.0 ** -3 is -inf).
+sub _powi_zero ($x, $n) {
+    my $negative = (unpack('Q', pack 'd', $x) >> 63) && abs(int $n) % 2;
+    return $n < 0 ? ($negative ? -$INF : $INF) : $negative ? $NEGATIVE_ZERO : 0.0;
+}
+
 sub powi_f ($x, $n) {
+    return _powi_zero($x, $n) if $x == 0 && $n != 0;
     my ($r, $m) = (1.0, abs int $n);
     while ($m) {
         $r = _f32($r * $x) if $m & 1;
@@ -347,6 +357,7 @@ sub powi_f ($x, $n) {
 }
 
 sub powi_d ($x, $n) {
+    return _powi_zero($x, $n) if $x == 0 && $n != 0;
     my ($r, $m) = (1.0, abs int $n);
     while ($m) {
         $r *= $x if $m & 1;

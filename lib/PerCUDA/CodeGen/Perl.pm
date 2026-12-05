@@ -163,8 +163,8 @@ sub _stmt ($self, $s, $level) {
     if ($t eq 'foreach') {
         return
               "${ind}for my \$$s->{sym}{cname} ("
-            . $self->_expr($s->{from}) . ' .. '
-            . $self->_expr($s->{to}) . ') '
+            . $self->_cast('i', $s->{from}, 1) . ' .. '
+            . $self->_cast('i', $s->{to},   1) . ') '
             . $self->_block($s->{body}, $level) . "\n";
     }
     return "${ind}last;\n"                if $t eq 'last';
@@ -224,19 +224,22 @@ sub _void ($self, $e) {
 }
 
 # Converts like a C cast: truncation to int, rounding to single precision.
-sub _cast ($self, $type, $e) {
+# $saturate forces the saturating float to int conversion also in mode
+# 'fast': the GPU always saturates, and loop bounds and check => 1 indices
+# must not turn inf or nan into a perl error or a different message.
+sub _cast ($self, $type, $e, $saturate = 0) {
     my $code = $self->_expr($e);
     my $from = $self->{an}->type_of($e);
-    return $code              if $from eq $type;
-    return $self->_f2i($code) if $type eq 'i';
+    return $code                         if $from eq $type;
+    return $self->_f2i($code, $saturate) if $type eq 'i';
     return $self->_round($type, $code);
 }
 
 # A float converted to int as the GPU does (percuda_f2i): truncated,
 # saturated at the int range, nan as 0. Perl's int() keeps large values, inf
 # and nan.
-sub _f2i ($self, $code) {
-    return "int($code)" unless $self->{exact};
+sub _f2i ($self, $code, $saturate = 0) {
+    return "int($code)" unless $self->{exact} || $saturate;
     return "((\$percuda_t = $code) != \$percuda_t ? 0 : \$percuda_t >= 2147483647 ? 2147483647"
         . " : \$percuda_t <= -2147483648 ? -2147483648 : int \$percuda_t)";
 }
@@ -304,7 +307,7 @@ sub _expr ($self, $e) {
                   "\${ PerCUDA::Runtime::at(\$v_$e->{name}, '$e->{name}', "
                 . ($e->{line} // 0)
                 . ", [$thread], "
-                . join(', ', map { $self->_expr($_) } @{ $e->{idx} }) . ') }';
+                . join(', ', map { $self->_cast('i', $_, 1) } @{ $e->{idx} }) . ') }';
         }
         my $hoisted = $self->_hoisted($e);
         my @idx     = @{ $e->{idx} };
