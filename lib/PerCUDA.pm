@@ -1267,8 +1267,9 @@ writes. Use C<check> while developing a kernel.
 
 =item * Perl keeps integral values as integers, so it loses the sign of a
 negative zero (C<0.0 * -1>), and dividing by it gives inf instead of -inf.
-A product with a zero factor (C<0 * -$x>) and C<**> with a negative base whose
-result underflows can also give C<+0.0> where the GPU gives C<-0.0>.
+A product with a zero factor (C<0 * -$x>) and C<**> with a negative base
+whose result is too small for a float can also give C<+0.0> where the GPU
+gives C<-0.0>.
 
 =back
 

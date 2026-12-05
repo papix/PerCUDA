@@ -581,8 +581,9 @@ reads 0 (or counts negative indices from the end) and grows the array on
 writes. Use `check` while developing a kernel.
 - Perl keeps integral values as integers, so it loses the sign of a
 negative zero (`0.0 * -1`), and dividing by it gives inf instead of -inf.
-A product with a zero factor (`0 * -$x`) and `**` with a negative base whose
-result underflows can also give `+0.0` where the GPU gives `-0.0`.
+A product with a zero factor (`0 * -$x`) and `**` with a negative base
+whose result is too small for a float can also give `+0.0` where the GPU
+gives `-0.0`.
 
 # PERFORMANCE
 
