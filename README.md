@@ -64,6 +64,12 @@ Framework for Perl" (Fukumoto and Ishiura, IEICE Technical Report, 2014) and
 # METHODS
 
 - `PerCUDA->new(%args)`
+
+    Every option is checked when it is given (here, in `configure` and in a
+    `:GPU` attribute, not at the first call), and a wrong value or an unknown
+    option name dies with a `PerCUDA:` message (listing the valid options). An
+    undefined value counts as not given. Removed options are reported by name.
+
     - `source` (required): the kernel, a sub (`\&name` or
     `sub (...) { ... }`; see ["KERNEL SUBS"](#kernel-subs)). A string also works (see
     ["STRING KERNELS"](#string-kernels)).
@@ -103,8 +109,9 @@ Framework for Perl" (Fukumoto and Ishiura, IEICE Technical Report, 2014) and
     32-bit range becomes an int literal, anything else a float literal (of the
     `precision`). A different value compiles a different kernel.
     - `engine`: `gpu` or `perl`. When omitted, `$ENV{PERCUDA_ENGINE}`
-    if set (as Taichi's `TI_ARCH`), otherwise the GPU if [CUDA::DriverAPI](https://metacpan.org/pod/CUDA%3A%3ADriverAPI) and
-    a CUDA device are available.
+    if set and not empty (as Taichi's `TI_ARCH`; a value other than `gpu` or
+    `perl` dies, naming the variable), otherwise the GPU if [CUDA::DriverAPI](https://metacpan.org/pod/CUDA%3A%3ADriverAPI)
+    and a CUDA device are available, else perl. `gpu` dies without a usable GPU.
     - `precision`: `single` (default) or `double`, on both engines. The
     type of float literals and of locals inferred as floating point (`float` and
     `double` data keep their declared type). `single` is faster on the GPU.
@@ -145,11 +152,18 @@ Framework for Perl" (Fukumoto and Ishiura, IEICE Technical Report, 2014) and
         unspecified. Checking slows kernels down (about 3 times for a stencil on the
         GPU, 4 times on the perl engine) and costs nothing when off.
 
-    - `cache_dir`: directory of compiled kernels (`$ENV{PERCUDA_CACHE_DIR}`,
-    default `~/.cache/percuda`). A broken entry is compiled again on the first
-    run.
-    - `device`: CUDA device ordinal (default 0). Runners on the same device
-    share one CUDA context.
+    - `cache_dir`: directory of compiled kernels. When omitted (or empty),
+    `$ENV{PERCUDA_CACHE_DIR}` if set, otherwise `$ENV{XDG_CACHE_HOME}/percuda`
+    if set, otherwise `~/.cache/percuda`; an empty variable counts as unset. A
+    broken entry is compiled again on the first run.
+    - `device`: CUDA device ordinal, a non-negative integer (default 0).
+    Runners on the same device share one CUDA context. With the engine left to
+    automatic selection, a `device` that is given but does not exist dies when
+    CUDA is usable (a typo is not a reason to run on the CPU). Only when there is
+    no usable CUDA at all (no [CUDA::DriverAPI](https://metacpan.org/pod/CUDA%3A%3ADriverAPI), no driver, no device) does the
+    perl engine run whatever the `device`, so that the same script works on a
+    machine without a GPU. `engine => 'perl'` ignores the device.
+
 - `$runner->run(@values)`
 - `$runner->run(name => $value, ...)`
 
@@ -190,6 +204,9 @@ Framework for Perl" (Fukumoto and Ishiura, IEICE Technical Report, 2014) and
     (`byte`, `long`, `indx`, ...) makes an `int` array, one of `float` or
     `double` keeps its type, and anything else is a `float` (a `double` with
     `precision => 'double'`), like the default type of a kernel sub's arrays.
+    Only `type` and `dims` are accepted. With data, `dims` is optional and must
+    equal the shape of the data (outermost first), or the call dies; it never
+    reshapes.
 
     Runs use it in place: nothing is copied, a kernel that writes it changes it
     (whether or not it is in `returns`), and `run` returns it when it is in `returns`
@@ -271,8 +288,8 @@ For `:GPU` subs, called as `PerCUDA::name(...)` or imported, like
     Options of `new` (but the per-kernel `source`, `argument`,
     `size` and `returns`) for every `:GPU` sub of the calling package, decided
     at run time, e.g. `configure(engine => $engine, precision => 'double')`
-    (the global settings of Taichi's `ti.init`, per package). The engine is
-    chosen once, here. The options in a sub's attribute take precedence (except
+    (the global settings of Taichi's `ti.init`, per package). The options are
+    checked, and the engine is chosen, once, here. The options in a sub's attribute take precedence (except
     `engine` and `device`). A `:GPU` sub builds its runner at its first call,
     and again after the next `configure`. The import form configures when the
     module is compiled, as `use Getopt::Long qw(:config ...)` does. Returns the
@@ -358,7 +375,8 @@ arguments in Numba's `@cuda.jit`:
     my $t      = table([], 2);              # [ [ 0, 1, 2 ], [ 10, 11, 12 ] ]
 
 The hash is evaluated when the sub is compiled, so its values are literals
-(barewords are strings), not variables. Options known only at run time (an
+(barewords are strings, including the type names `int`, `float` and `double`, as in
+`:GPU({ argument => [ n => int ] })`), not variables. Options known only at run time (an
 engine from `@ARGV`, say) go to `configure`, which sets them
 for all the `:GPU` subs of the package; `array` makes device
 arrays to match:
@@ -395,6 +413,41 @@ call; kernel line numbers in errors are lines of the file.
 `->arguments` or `->cuda_source`, and
 `PerCUDA->new(source => \&scale, ...)` makes another one from the
 attribute and the options given (which take precedence).
+
+The declaration may be written as Perl allows: comments and line breaks
+between the name, the attributes, the signature and the block (and inside the
+parentheses of `:GPU(...)`), more attributes with or without a colon
+(`sub f :GPU lvalue (...)`), and a package-qualified name (`sub Other::f
+:GPU (...)` installs the sub in `Other`, which must `use PerCUDA` too). A
+prototype given with `:prototype(...)` stays on the sub.
+
+# THREADS, FORKS AND KERNEL FAULTS
+
+- ithreads
+
+    ithreads are not supported. A runner, a `:GPU` sub or a context used inside
+    a thread (the interpreter clones them there) dies with
+    `PerCUDA: ithreads are not supported: use PerCUDA in the main thread ...`;
+    the main thread is not affected. Run kernels in the main thread, or use
+    `perl_processes` (processes, not threads) for parallel work on the perl
+    engine.
+
+- fork
+
+    A forked child cannot use the GPU once the parent has used it (a CUDA
+    limitation): it dies with `CUDA objects cannot be used in a forked child
+    process; call CUDA::DriverAPI-`device there>. Fork before the first use of the
+    GPU, and let each child make its own runners, or use the perl engine in the
+    children. The perl engine can be used after a fork. `perl_processes` manages
+    its own workers and is not affected.
+
+- kernel faults
+
+    A GPU kernel that faults (an illegal memory access, say, which `check => 1`
+    turns into an ordinary error) leaves CUDA in a sticky error state: `run`
+    dies, and so does every later call on the GPU in that process, in every runner
+    and device array of the device, because all runners for a device share one
+    CUDA context. Only a new process recovers; the perl engine is not affected.
 
 # STRING KERNELS
 
