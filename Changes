@@ -48,6 +48,10 @@ v0.0.1 2026-12-05T03:20:21Z
     - The GPU engine skips uploads it can prove unnecessary (outputs
       overwritten entirely, an array passed twice), passes scalars by value
       and reads memory coalesced
+    - Arguments are checked and converted identically on both engines:
+      nested arrays must be rectangular, values that are not numbers give
+      0, ndarray views receive the results, and a damaged kernel cache file
+      is detected (checksum) and rebuilt
     - Examples in eg/ (matrix multiplication, Mandelbrot set, heat equation,
       Poisson CG, Gray-Scott, N-body, Ising model, Black-Scholes, Monte Carlo
       option and pi, k-means), each checked against a known answer;
