@@ -1,5 +1,6 @@
 package PerCUDA::Array;
 use v5.40;
+use B             ();
 use Carp          ();
 use Scalar::Util  qw(blessed looks_like_number);
 use PerCUDA::Data qw(is_ndarray ndarray_has_type pdl_type type_name);
@@ -55,7 +56,16 @@ sub set ($self, $data) {
 # Sets every element to $value (converted to the array's type).
 sub fill ($self, $value) {
     Carp::croak('PerCUDA: fill needs a number') unless defined $value && !ref $value && looks_like_number($value);
-    $self->{owner}->array_fill($self, 0 + $value);    # a number on both engines, not a string like "1.50"
+
+    # A number on both engines, not a string like "1.50". Arithmetic would
+    # turn -0.0 into 0 (perl multiplies zeros as integers), so only a string
+    # is converted by it, and a zero keeps the sign it was written with.
+    my $number = $value;
+    if (B::svref_2object(\$value)->FLAGS & B::SVp_POK()) {
+        $number = 0 + $value;
+        $number = unpack 'd', pack 'Q', 1 << 63 if $number == 0 && $value =~ /\A\s*-/;
+    }
+    $self->{owner}->array_fill($self, $number);
     return $self;
 }
 
