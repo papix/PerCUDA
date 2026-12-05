@@ -59,6 +59,7 @@ sub name ($self) { return 'gpu' }
 my (%CONTEXT, %UNAVAILABLE);
 
 sub context_available ($class, $device = 0) {
+    local $@;    # the caller's $@ is not ours to clobber
     return $CONTEXT{$device} //= eval {
         require CUDA::DriverAPI;
         die "this CUDA::DriverAPI ($CUDA::DriverAPI::VERSION) is older than its object API; update it\n"
@@ -92,6 +93,7 @@ sub device_info ($class, $context) {
 # Every usable CUDA device, as device_info; none without CUDA::DriverAPI or a
 # driver. Listing opens (and keeps) the context of every device.
 sub devices ($class) {
+    local $@;    # looking for CUDA must not clobber the caller's $@
     my $count = eval { require CUDA::DriverAPI; CUDA::DriverAPI->can('device') && CUDA::DriverAPI->device_count }
         || 0;
     return map { $class->device_info($_) } grep { defined } map { $class->context_available($_) } 0 .. $count - 1;
@@ -144,8 +146,12 @@ sub _launch ($self, $slot, $name, $args, $config) {
     my $bad_image =
         qr/\ACUDA_ERROR_(?:INVALID_IMAGE|INVALID_PTX|INVALID_SOURCE|NO_BINARY_FOR_GPU|UNSUPPORTED_PTX_VERSION)\z/;
     my $phase = 'lookup';
-    my $ok    = eval { my $k = $lookup->(); $phase = 'launch'; $k->launch(%launch); 1 };
-    my $err   = $@;
+    my ($ok, $err);
+    {
+        local $@;    # the caller's $@ stays; the error is kept in $err
+        $ok  = eval { my $k = $lookup->(); $phase = 'launch'; $k->launch(%launch); 1 };
+        $err = $@;
+    }
     $slot->{used}{$name} = 1;
     return if $ok;
     die $err unless blessed $err && $err->isa('CUDA::DriverAPI::Error');

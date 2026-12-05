@@ -21,16 +21,30 @@ our @CARP_NOT = qw(PerCUDA::Engine PerCUDA::Kernel PerCUDA::Context);
 # by the path perl compiled them from, which may be relative to it.
 our $START_DIR = Cwd::getcwd();
 
+# Runners, :GPU subs and CUDA objects belong to the interpreter that made
+# them: perl clones them into a thread, where they cannot work (the kernel
+# tables are keyed by address, and CUDA objects are not thread-safe). So a
+# thread gets a clear error instead of an internal one.
+my $IN_THREAD = 0;
+
+sub CLONE { $IN_THREAD = 1; return }
+
+sub _not_in_thread () {
+    Carp::croak('PerCUDA: ithreads are not supported: use PerCUDA in the main thread (or fork: perl_processes)')
+        if $IN_THREAD;
+    return;
+}
+
 sub new ($class, %args) {
-    for my $key (sort keys %args) {
-        my $removed = PerCUDA::Data::removed_option($key);
-        Carp::croak("PerCUDA: $removed") if $removed;
-    }
+    _not_in_thread();
+    local $@;    # evals of the engines must not clobber the caller's $@
+    _check_options({ map { $_ => $args{$_} } grep { $_ ne '_context' } keys %args }, '', 'source');
 
     # The options of a context (internal: from PerCUDA::Context->kernel), then
     # those of a :GPU sub's attribute, then those given here; argument types
     # and constants merge by name, and a context fixes engine and device.
-    my $shared    = delete $args{_context} // {};
+    my $shared = delete $args{_context} // {};
+    Carp::croak("PerCUDA: _context is internal (use PerCUDA->context(...)->kernel(...))") unless ref $shared eq 'HASH';
     my $attribute = {};
     if (ref $args{source} eq 'CODE' && $INC{'PerCUDA/Kernel.pm'}) {
         $attribute    = { %{ PerCUDA::Kernel->attribute_args($args{source}) // {} } };
@@ -188,7 +202,6 @@ sub new ($class, %args) {
     }
 
     my $engine = $args{engine} // PerCUDA::default_engine();
-    Carp::croak("PerCUDA: engine must be 'gpu' or 'perl'") if defined $engine && $engine !~ /\A(?:gpu|perl)\z/;
 
     my $check = $args{check} ? 1 : 0;
     my $self  = bless {
@@ -202,13 +215,7 @@ sub new ($class, %args) {
     }, $class;
     my %common = (analyzer => $an, size => $size, candidates => $candidates, returns => $returns, check => $check);
 
-    my $context;
-    if (!defined $engine || $engine eq 'gpu') {
-        $context =
-            defined $engine
-            ? PerCUDA::Engine::GPU->context($args{device} // 0)
-            : PerCUDA::Engine::GPU->context_available($args{device} // 0);
-    }
+    my $context = _select_context($engine, $args{device});
 
     $self->{engine} =
         $context
@@ -236,11 +243,107 @@ sub arguments ($self) {
     return map { $_->{name} => PerCUDA::Data::type_name($_->{type}) } @{ $self->{analyzer}->args };
 }
 
+# The options of new (and of PerCUDA->context, configure and :GPU).
+my @OPTIONS = qw(argument size returns constant precision mode engine check perl_processes cache_dir device);
+
+# Checks the options in %$options as far as they can be checked without the
+# kernel: removed and unknown names (listing the valid ones), then the type
+# of every value, so that a wrong value is reported by name instead of
+# failing later in a dereference. An undefined value is "not given". $label
+# is ':GPU ' for the options of the attribute; @extra are further names
+# allowed (source for new).
+sub _check_options ($options, $label = '', @extra) {
+    for my $key (sort keys %$options) {
+        my $removed = PerCUDA::Data::removed_option($key);
+        Carp::croak("PerCUDA: $removed") if $removed;
+    }
+    my %known = map { $_ => 1 } @OPTIONS, @extra;
+    for my $key (sort keys %$options) {
+        Carp::croak("PerCUDA: unknown ${label}option '$key' (valid options: " . join(', ', sort keys %known) . ')')
+            unless $known{$key};
+    }
+    my %o    = map { defined $options->{$_} ? ($_ => $options->{$_}) : () } @OPTIONS;
+    my $text = sub ($value) { ref $value ? ref $value : "'$value'" };
+    my $name = sub ($value) { defined $value && !ref $value && length $value };
+
+    if (exists $o{argument}) {
+        my $argument = $o{argument};
+        Carp::croak("PerCUDA: 'argument' must be an array reference of name => type pairs")
+            unless ref $argument eq 'ARRAY' && @$argument % 2 == 0;
+        my %seen;
+        for my $i (map { $_ * 2 } 0 .. @$argument / 2 - 1) {
+            my ($arg, $type) = @$argument[ $i, $i + 1 ];
+            Carp::croak("PerCUDA: 'argument' names must be non-empty strings, not " . ($arg // 'undef'))
+                unless $name->($arg);
+            Carp::croak("PerCUDA: argument '$arg' is given twice in 'argument'") if $seen{$arg}++;
+            Carp::croak("PerCUDA: argument '$arg' has unknown type " . $text->($type) . ' (use int, float or double)')
+                if defined $type && !PerCUDA::Data::type_code($type);
+        }
+    }
+    if (exists $o{size}) {
+        my $size    = $o{size};
+        my $message = 'PerCUDA: size must be an argument name or an array reference of 1 to 3 sizes';
+        if (ref $size) {
+            Carp::croak($message)
+                unless ref $size eq 'ARRAY' && @$size >= 1 && @$size <= 3 && !grep { !$name->($_) } @$size;
+        }
+        else {
+            Carp::croak($message) unless $name->($size);
+        }
+    }
+    if (exists $o{returns}) {
+        my $returns = $o{returns};
+        Carp::croak('PerCUDA: returns must be an argument name or an array reference of names')
+            unless ref $returns ? ref $returns eq 'ARRAY' && !grep { !$name->($_) } @$returns : $name->($returns);
+    }
+    Carp::croak("PerCUDA: 'constant' must be a hash reference of name => number")
+        if exists $o{constant} && ref $o{constant} ne 'HASH';
+    Carp::croak("PerCUDA: precision must be 'single' or 'double', not " . $text->($o{precision}))
+        if exists $o{precision} && (ref $o{precision} || $o{precision} !~ /\A(?:single|double)\z/);
+    Carp::croak("PerCUDA: mode must be 'fast', 'compat' or 'exact', not " . $text->($o{mode}))
+        if exists $o{mode} && (ref $o{mode} || $o{mode} !~ /\A(?:fast|compat|exact)\z/);
+    Carp::croak("PerCUDA: engine must be 'gpu' or 'perl', not " . $text->($o{engine}))
+        if exists $o{engine} && (ref $o{engine} || $o{engine} !~ /\A(?:gpu|perl)\z/);
+    Carp::croak('PerCUDA: check must be true or false, not ' . $text->($o{check}))
+        if ref $o{check} && !Scalar::Util::blessed($o{check});
+    Carp::croak("PerCUDA: perl_processes must be a positive integer or 'max', not " . $text->($o{perl_processes}))
+        if exists $o{perl_processes} && (ref $o{perl_processes} || $o{perl_processes} !~ /\A(?:[1-9][0-9]*|max)\z/);
+    Carp::croak('PerCUDA: cache_dir must be a directory name, not ' . $text->($o{cache_dir}))
+        if ref $o{cache_dir};
+    Carp::croak('PerCUDA: device must be a CUDA device ordinal (a non-negative integer), not ' . $text->($o{device}))
+        if exists $o{device} && (ref $o{device} || $o{device} !~ /\A(?:0|[1-9][0-9]*)\z/);
+    return;
+}
+
+# The GPU context for the engine and device options, or undef for the perl
+# engine. $engine is undef when automatic and $device undef when not given.
+# Automatic selection falls back to perl when there is no usable CUDA at all;
+# a device that was asked for but does not exist (while CUDA works) is an
+# error, not a silent fallback.
+sub _select_context ($engine, $device) {
+    return undef if defined $engine && $engine eq 'perl';    ## no critic (ProhibitExplicitReturnUndef)
+    my $ordinal = $device // 0;
+    return PerCUDA::Engine::GPU->context($ordinal) if defined $engine;
+    my $context = PerCUDA::Engine::GPU->context_available($ordinal);
+    return $context if $context;
+    return PerCUDA::Engine::GPU->context($ordinal) if defined $device && _cuda_device_count() > 0;    # croaks
+    return undef;    ## no critic (ProhibitExplicitReturnUndef)
+}
+
+# Number of CUDA devices; 0 without CUDA::DriverAPI or a driver.
+sub _cuda_device_count () {
+    local $@;
+    return eval { require CUDA::DriverAPI; CUDA::DriverAPI->can('device') ? CUDA::DriverAPI->device_count : 0 } || 0;
+}
+
 # The engine when none is given: $ENV{PERCUDA_ENGINE} (gpu or perl), like
 # Taichi's TI_ARCH, or undef for automatic selection.
 sub default_engine () {
     my $engine = $ENV{PERCUDA_ENGINE};
-    return defined $engine && length $engine ? $engine : undef;
+    return undef unless defined $engine && length $engine;    ## no critic (ProhibitExplicitReturnUndef)
+    Carp::croak("PerCUDA: the environment variable PERCUDA_ENGINE must be 'gpu' or 'perl', not '$engine'")
+        unless $engine =~ /\A(?:gpu|perl)\z/;
+    return $engine;
 }
 
 # Functions of the :GPU subs' world, called as PerCUDA::name(...) or
@@ -256,6 +359,8 @@ sub _function_args (@args) {
 # $runner->array: on the runner's engine. array(...) as a function: on the
 # engine of the caller's configuration (configure), like its :GPU subs.
 sub array (@args) {
+    _not_in_thread();
+    local $@;    # loading modules and building engines must not clobber the caller's $@
     my $self = $args[0];
     if (Scalar::Util::blessed($self) && $self->isa(__PACKAGE__)) {
         shift @args;
@@ -269,6 +374,8 @@ sub array (@args) {
 # nothing on the perl engine. $runner->synchronize, or as a function for the
 # caller's configuration.
 sub synchronize (@args) {
+    _not_in_thread();
+    local $@;
     my $self = $args[0];
     if (Scalar::Util::blessed($self) && $self->isa(__PACKAGE__)) {
         $self->{engine}->synchronize;
@@ -307,18 +414,22 @@ sub import ($class, @tags) {
 # Options of the caller's :GPU subs and of array(), decided at run time:
 # PerCUDA::configure(engine => $engine, precision => 'double').
 sub configure (@options) {
+    _not_in_thread();
+    local $@;    # loading modules must not clobber the caller's $@
     require PerCUDA::Kernel;
     return PerCUDA::Kernel->configure(scalar caller, _function_args(@options));
 }
 
 # The runner behind a :GPU sub, e.g. for ->array, ->arguments or ->cuda_source.
 sub runner (@args) {
+    _not_in_thread();
     my ($code) = _function_args(@args);
     require PerCUDA::Kernel;
     return PerCUDA::Kernel->runner_of($code);
 }
 
 sub context ($class, %defaults) {
+    _not_in_thread();
     require PerCUDA::Context;
     return PerCUDA::Context->new(%defaults);
 }
@@ -333,8 +444,13 @@ my %NDARRAY_TYPE = (
 );
 
 sub _make_array ($engine, $precision, @args) {
-    my $data = @args % 2 ? shift @args : undef;
+    my $data = @args && (ref $args[0] || @args % 2) ? shift @args : undef;
+    Carp::croak('PerCUDA: array takes optional data, then name => value pairs (type, dims)') if @args % 2;
     my %args = @args;
+    for my $key (sort keys %args) {
+        Carp::croak("PerCUDA: unknown array option '$key' (valid options: dims, type)")
+            unless $key eq 'dims' || $key eq 'type';
+    }
     my $type;
     if (defined $args{type}) {
         $type = PerCUDA::Data::type_code($args{type})
@@ -345,6 +461,16 @@ sub _make_array ($engine, $precision, @args) {
         $type //= ($precision // 'single') eq 'double' ? 'd' : 'f';
     }
     my ($source, $dims, $rank) = $engine->array_shape($data, $args{dims});
+    if (defined $data && defined $args{dims}) {
+        my $given = $args{dims};
+        Carp::croak("PerCUDA: array dims ["
+                . join(', ', map { $_ // 'undef' } ref $given eq 'ARRAY' ? @$given : $given)
+                . "] do not match the shape of the data ["
+                . join(', ', @$dims) . ']')
+            unless ref $given eq 'ARRAY'
+            && @$given == @$dims
+            && !grep { !defined $given->[$_] || $given->[$_] ne $dims->[$_] } 0 .. $#$dims;
+    }
     return $engine->make_array($source, $dims, $rank, $type);
 }
 
@@ -440,6 +566,7 @@ sub perl_source ($self) {
 }
 
 sub run ($self, @values) {
+    _not_in_thread();
     my $want = @{ $self->{arguments} };
 
     # Named when the first value is a string that is not a number, or is the
@@ -567,6 +694,11 @@ Framework for Perl" (Fukumoto and Ishiura, IEICE Technical Report, 2014) and
 
 =item C<< PerCUDA->new(%args) >>
 
+Every option is checked when it is given (here, in C<configure> and in a
+C<:GPU> attribute, not at the first call), and a wrong value or an unknown
+option name dies with a C<PerCUDA:> message (listing the valid options). An
+undefined value counts as not given. Removed options are reported by name.
+
 =over 4
 
 =item C<source> (required): the kernel, a sub (C<\&name> or
@@ -612,8 +744,9 @@ C<NAME> (or C<$NAME>) in the kernel is replaced by the number: an integer in
 C<precision>). A different value compiles a different kernel.
 
 =item C<engine>: C<gpu> or C<perl>. When omitted, C<$ENV{PERCUDA_ENGINE}>
-if set (as Taichi's C<TI_ARCH>), otherwise the GPU if L<CUDA::DriverAPI> and
-a CUDA device are available.
+if set and not empty (as Taichi's C<TI_ARCH>; a value other than C<gpu> or
+C<perl> dies, naming the variable), otherwise the GPU if L<CUDA::DriverAPI>
+and a CUDA device are available, else perl. C<gpu> dies without a usable GPU.
 
 =item C<precision>: C<single> (default) or C<double>, on both engines. The
 type of float literals and of locals inferred as floating point (C<float> and
@@ -665,12 +798,21 @@ the first in its order; the contents of the arrays in C<returns> are then
 unspecified. Checking slows kernels down (about 3 times for a stencil on the
 GPU, 4 times on the perl engine) and costs nothing when off.
 
-=item C<cache_dir>: directory of compiled kernels (C<$ENV{PERCUDA_CACHE_DIR}>,
-default C<~/.cache/percuda>). A broken entry is compiled again on the first
-run.
+=item C<cache_dir>: directory of compiled kernels. When omitted (or empty),
+C<$ENV{PERCUDA_CACHE_DIR}> if set, otherwise C<$ENV{XDG_CACHE_HOME}/percuda>
+if set, otherwise C<~/.cache/percuda> (the home directory is C<$ENV{HOME}>,
+else the one in the password database); an empty variable counts as unset.
+Without any of these there is no disk cache: kernels are compiled every time
+rather than kept in a directory shared with other users, who could plant
+kernels there. A broken entry is compiled again on the first run.
 
-=item C<device>: CUDA device ordinal (default 0). Runners on the same device
-share one CUDA context.
+=item C<device>: CUDA device ordinal, a non-negative integer (default 0).
+Runners on the same device share one CUDA context. With the engine left to
+automatic selection, a C<device> that is given but does not exist dies when
+CUDA is usable (a typo is not a reason to run on the CPU). Only when there is
+no usable CUDA at all (no L<CUDA::DriverAPI>, no driver, no device) does the
+perl engine run whatever the C<device>, so that the same script works on a
+machine without a GPU. C<< engine => 'perl' >> ignores the device.
 
 =back
 
@@ -724,6 +866,9 @@ number of dimensions. C<type> is optional: an ndarray of an integer type
 (C<byte>, C<long>, C<indx>, ...) makes an C<int> array, one of C<float> or
 C<double> keeps its type, and anything else is a C<float> (a C<double> with
 C<< precision => 'double' >>), like the default type of a kernel sub's arrays.
+Only C<type> and C<dims> are accepted. With data, C<dims> is optional and must
+equal the shape of the data (outermost first), or the call dies; it never
+reshapes.
 
 Runs use it in place: nothing is copied, a kernel that writes it changes it
 (whether or not it is in C<returns>), and C<run> returns it when it is in C<returns>
@@ -810,8 +955,8 @@ L<Getopt::Long>'s C<Configure> (C<use PerCUDA qw(configure array runner synchron
 Options of C<new> (but the per-kernel C<source>, C<argument>,
 C<size> and C<returns>) for every C<:GPU> sub of the calling package, decided
 at run time, e.g. C<< configure(engine => $engine, precision => 'double') >>
-(the global settings of Taichi's C<ti.init>, per package). The engine is
-chosen once, here. The options in a sub's attribute take precedence (except
+(the global settings of Taichi's C<ti.init>, per package). The options are
+checked, and the engine is chosen, once, here. The options in a sub's attribute take precedence (except
 C<engine> and C<device>). A C<:GPU> sub builds its runner at its first call,
 and again after the next C<configure>. The import form configures when the
 module is compiled, as C<use Getopt::Long qw(:config ...)> does. Returns the
@@ -899,7 +1044,8 @@ arguments in Numba's C<@cuda.jit>:
     my $t      = table([], 2);              # [ [ 0, 1, 2 ], [ 10, 11, 12 ] ]
 
 The hash is evaluated when the sub is compiled, so its values are literals
-(barewords are strings), not variables. Options known only at run time (an
+(barewords are strings, including the type names C<int>, C<float> and C<double>, as in
+C<< :GPU({ argument => [ n => int ] }) >>), not variables. Options known only at run time (an
 engine from C<@ARGV>, say) go to C<configure>, which sets them
 for all the C<:GPU> subs of the package; C<array> makes device
 arrays to match:
@@ -936,6 +1082,45 @@ C<< runner(\&scale) >> returns it, e.g. for C<< ->array >>,
 C<< ->arguments >> or C<< ->cuda_source >>, and
 C<< PerCUDA->new(source => \&scale, ...) >> makes another one from the
 attribute and the options given (which take precedence).
+
+The declaration may be written as Perl allows: comments and line breaks
+between the name, the attributes, the signature and the block (and inside the
+parentheses of C<:GPU(...)>), more attributes with or without a colon
+(C<sub f :GPU lvalue (...)>), and a package-qualified name (C<sub Other::f
+:GPU (...)> installs the sub in C<Other>, which must C<use PerCUDA> too). A
+prototype given with C<:prototype(...)> stays on the sub.
+
+=head1 THREADS, FORKS AND KERNEL FAULTS
+
+=over 4
+
+=item ithreads
+
+ithreads are not supported. A runner, a C<:GPU> sub or a context used inside
+a thread (the interpreter clones them there) dies with
+C<PerCUDA: ithreads are not supported: use PerCUDA in the main thread ...>;
+the main thread is not affected. Run kernels in the main thread, or use
+C<perl_processes> (processes, not threads) for parallel work on the perl
+engine.
+
+=item fork
+
+A forked child cannot use the GPU once the parent has used it (a CUDA
+limitation): it dies with C<CUDA objects cannot be used in a forked child
+process; call CUDA::DriverAPI->device there>. Fork before the first use of the
+GPU, and let each child make its own runners, or use the perl engine in the
+children. The perl engine can be used after a fork. C<perl_processes> manages
+its own workers and is not affected.
+
+=item kernel faults
+
+A GPU kernel that faults (an illegal memory access, say, which C<check =E<gt> 1>
+turns into an ordinary error) leaves CUDA in a sticky error state: C<run>
+dies, and so does every later call on the GPU in that process, in every runner
+and device array of the device, because all runners for a device share one
+CUDA context. Only a new process recovers; the perl engine is not affected.
+
+=back
 
 =head1 STRING KERNELS
 

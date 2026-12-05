@@ -22,6 +22,7 @@ sub init ($self) {
     $self->{perl_source} =
         "package $package;\nour \@CARP_NOT = qw(PerCUDA::Engine::Perl PerCUDA::Engine PerCUDA::Runtime);\nuse strict;\nuse warnings;\nno warnings qw(uninitialized numeric);\n"
         . PerCUDA::CodeGen::Perl->new($self->{analyzer}, mode => $self->{mode}, check => $self->{check})->generate;
+    local $@;    # a successful eval would empty the caller's $@
     $self->{code} = eval $self->{perl_source};    ## no critic (ProhibitStringyEval)
     Carp::croak("PerCUDA: failed to compile the kernel for the perl engine: $@\n$self->{perl_source}")
         unless $self->{code};
@@ -168,21 +169,30 @@ sub _run_parallel ($self, $call, $layout, $results) {
     # a child, which takes about log2(jobs) forks in a row instead of jobs.
     my (@children, @mine);    # @mine: the workers this process runs (none in the parent)
     my @todo = 0 .. $#workers;
-    while (@todo) {
-        my @half = splice @todo, 0, int((@todo + 1) / 2);
-        my $pid  = fork;
-        if (!defined $pid) {
-            Carp::croak("PerCUDA: fork failed: $!") unless @mine;
-            push @mine, @half;    # a worker runs what it could not hand over
+    try {
+        while (@todo) {
+            my @half = splice @todo, 0, int((@todo + 1) / 2);
+            my $pid  = fork;
+            if (!defined $pid) {
+                Carp::croak("PerCUDA: fork failed: $!") unless @mine;
+                push @mine, @half;    # a worker runs what it could not hand over
+            }
+            elsif ($pid) {
+                push @children, $pid;
+            }
+            else {
+                @mine     = (shift @half);
+                @todo     = @half;
+                @children = ();
+            }
         }
-        elsif ($pid) {
-            push @children, $pid;
-        }
-        else {
-            @mine     = (shift @half);
-            @todo     = @half;
-            @children = ();
-        }
+    }
+    catch ($e) {
+
+        # Only the parent gets here (a worker that cannot fork runs the work
+        # itself): do not leave the workers already started behind.
+        _reap(@children);
+        die $e;
     }
 
     # A worker must never leave this block other than through _exit: an
@@ -219,24 +229,43 @@ sub _run_parallel ($self, $call, $layout, $results) {
     # Every worker is read before any is waited for: a process with a large
     # memory takes a while to exit, and those exits overlap.
     my $error;
-    for my $worker (@workers) {
-        my $reader = $worker->{reader};
-        binmode $reader;
-        my $message = do { local $/; <$reader> };
-        close $reader;
-        my $rows = length $message ? Storable::thaw($message) : \"PerCUDA: a worker process exited unexpectedly";
-        if (ref $rows eq 'SCALAR') {
-            $error //= $$rows;
-            next;
+    try {
+        for my $worker (@workers) {
+            my $reader = $worker->{reader};
+            binmode $reader;
+            my $message = do { local $/; <$reader> };
+            close $reader;
+            my $rows = length $message ? Storable::thaw($message) : \"PerCUDA: a worker process exited unexpectedly";
+            if (ref $rows eq 'SCALAR') {
+                $error //= $$rows;
+                next;
+            }
+            for my $i (0 .. $#outputs) {
+                my ($array, $format, $rank) = @{ $outputs[$i] };
+                @{$array}[ @{ $worker->{xs} } ] = @{ _unpack_rows($rows->[$i], $format, $rank) };
+            }
         }
-        for my $i (0 .. $#outputs) {
-            my ($array, $format, $rank) = @{ $outputs[$i] };
-            @{$array}[ @{ $worker->{xs} } ] = @{ _unpack_rows($rows->[$i], $format, $rank) };
-        }
+    }
+    catch ($e) {
+
+        # a message that cannot be read: stop the workers and wait for them
+        close $_->{reader} for @workers;
+        _reap(@children);
+        die $e;
     }
     waitpid $_, 0 for @children;
     die $error if defined $error;
     return 1;
+}
+
+# Stops the worker processes and waits for them, so that none is left as a
+# zombie. KILL, not TERM: a worker inherits the caller's signal handlers, which
+# must not run (they could exit through END blocks). Workers that those
+# started find their pipe closed when they write and die of SIGPIPE.
+sub _reap (@pids) {
+    kill 'KILL', @pids;
+    waitpid $_, 0 for @pids;
+    return;
 }
 
 # Rows go back from the worker processes packed as 64-bit ints or doubles

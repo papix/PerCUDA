@@ -14,7 +14,7 @@ sub new ($class, %args) {
     my $context = $args{context} // Carp::croak("context is required");
     my $self    = bless {
         context   => $context,
-        cache_dir => $args{cache_dir} // $ENV{PERCUDA_CACHE_DIR} // default_cache_dir(),
+        cache_dir => _set($args{cache_dir}) // _set($ENV{PERCUDA_CACHE_DIR}) // scalar(default_cache_dir()),
 
         # no fused multiply-add, so that every operation rounds like the perl engine
         options => ['--fmad=false'],
@@ -23,12 +23,31 @@ sub new ($class, %args) {
     return $self;
 }
 
+# $XDG_CACHE_HOME/percuda, else ~/.cache/percuda (an empty variable is unset).
+# Without a home directory there is no default: a directory shared with other
+# users (such as /tmp) would let them plant kernels, so undef means no disk
+# cache (kernels are compiled in memory every time).
 sub default_cache_dir () {
-    my $base = $ENV{XDG_CACHE_HOME} // File::Spec->catdir($ENV{HOME} // File::Spec->tmpdir, '.cache');
+    my $base = _set($ENV{XDG_CACHE_HOME});
+    if (!defined $base) {
+        my $home = _home() // return;
+        $base = File::Spec->catdir($home, '.cache');
+    }
     return File::Spec->catdir($base, 'percuda');
 }
 
+# $ENV{HOME}, else the home directory of the user in the password database.
+sub _home () {
+    local $@;
+    return _set($ENV{HOME}) // _set(scalar eval { (getpwuid $<)[7] });
+}
+
+# The value, or undef when it is undefined or empty.
+sub _set ($value) { return defined $value && length $value ? $value : undef }
+
+# The cache file of a source, or undef when there is no cache directory.
 sub cache_path ($self, $source) {
+    return unless defined $self->{cache_dir};
     my $key = md5_hex(join "\0", $source, $self->{device}, @{ $self->{options} }, $CUDA::DriverAPI::VERSION // '');
     return File::Spec->catfile($self->{cache_dir}, "$key.bin");
 }
@@ -54,8 +73,10 @@ sub _image ($content) {
 # run; callers then use compile(). One the driver refuses at once is compiled
 # again here.
 sub program ($self, $source) {
-    my $image = _image(_slurp($self->cache_path($source)));
+    my $path  = $self->cache_path($source);
+    my $image = defined $path ? _image(_slurp($path)) : '';
     if (length $image) {
+        local $@;    # the caller's $@ stays
         my $program = eval { $self->{context}->load($image) };
         return ($program, 1) if $program;
     }
@@ -74,6 +95,8 @@ sub _slurp ($path) {
 sub compile ($self, $source) {
     my $program = $self->{context}->compile($source, name => 'percuda.cu', options => $self->{options});
     my $path    = $self->cache_path($source);
+    return $program unless defined $path;
+    local $@;    # the caller's $@ stays
     eval {
         make_path($self->{cache_dir});
         my $tmp = File::Temp->new(DIR => $self->{cache_dir}, SUFFIX => '.tmp');

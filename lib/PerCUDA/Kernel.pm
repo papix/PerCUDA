@@ -2,6 +2,7 @@ package PerCUDA::Kernel;
 use v5.40;
 use B             ();
 use Carp          ();
+use Scalar::Util  ();
 use Symbol        qw(qualify_to_ref);
 use List::Util    ();
 use File::Spec    ();
@@ -24,8 +25,6 @@ my %INDEX_FUNCTION = map {
     $func => sub (@) { Carp::croak("PerCUDA: $func() can only be called in a kernel") }
 } sort keys %PerCUDA::Parser::INDEX;
 
-my %OPTION =
-    map { $_ => 1 } qw(argument size returns constant precision mode engine check perl_processes cache_dir device);
 my %KERNEL;    # refaddr of a :GPU sub => sub returning its runner
 my %SOURCE;    # refaddr of a sub => [ parameter names, body, package ]
 my %ATTRIBUTE;    # refaddr of a :GPU sub => arguments of PerCUDA->new from its attribute
@@ -54,6 +53,10 @@ sub import_into ($class, $package) {
     return;
 }
 
+# White space and comments, which Perl allows between the parts of a
+# declaration and inside the parentheses of an attribute.
+my $SKIP = qr/(?>(?:\s|#[^\n]*)*)/;
+
 # :GPU(float, float, int, { precision => 'double', size => [ 'n', 3 ] }):
 # the types of the parameters, in order (all of them, or none for the
 # default types), then optionally a hash of options of PerCUDA->new, written
@@ -61,30 +64,34 @@ sub import_into ($class, $package) {
 # are strings; constants of $package can be used).
 sub parse_attribute ($text, $package = "main") {
     my @types;
-    while ($text =~ s/\A\s*(\w+)\s*(?:,|\z)//) {
+    while ($text =~ s/\A$SKIP(\w+)$SKIP(?:,|\z)//) {
         my $type = type_code($1)
             // Carp::croak("PerCUDA: :GPU expects types (int, float or double) and a hash of options, not '$1'");
         push @types, $type;
     }
-    return (\@types, {}) unless $text =~ /\S/;
+    $text =~ s/\A$SKIP//;
+    return (\@types, {}) unless length $text;
     Carp::croak("PerCUDA: :GPU options must be one hash after the types, e.g. :GPU(float, { precision => 'double' })")
-        unless $text =~ /\A\s*\{/;
+        unless $text =~ /\A\{/;
     my $options = _evaluate($text, $package);
     Carp::croak("PerCUDA: :GPU options must be one hash after the types, e.g. :GPU(float, { precision => 'double' })")
         unless ref $options eq 'HASH';
-    for my $key (sort keys %$options) {
-        my $removed = PerCUDA::Data::removed_option($key);
-        Carp::croak("PerCUDA: $removed") if $removed;
-        Carp::croak("PerCUDA: unknown :GPU option '$key'") unless $OPTION{$key};
-    }
+    PerCUDA::_check_options($options, ':GPU ');
     return (\@types, $options);
 }
 
 # The hash of options of :GPU(...), evaluated in the sub's package, so that
 # its constants (use constant) can be used; barewords are strings, and a
-# variable is an error (it would not have a value yet).
+# variable is an error (it would not have a value yet). The type names int,
+# float and double are lexical subs returning themselves, so that
+# `argument => [ n => int ]` does not call Perl's int().
 sub _evaluate ($text, $package) {
-    my $code = "package $package; use strict; no strict 'subs'; use warnings; no warnings 'reserved'; ($text)";
+    my $code =
+          "package $package; use strict; no strict 'subs'; use warnings; no warnings 'reserved';"
+        . "my sub int :prototype(;\$) (\$v = undef) { defined \$v ? CORE::int(\$v) : 'int' }"
+        . join('', map { "my sub $_ :prototype() () { '$_' }" } qw(float double))
+        . "; ($text)";
+    local $@;
     my @list = eval $code;    ## no critic (ProhibitStringyEval)
     Carp::croak("PerCUDA: cannot read the :GPU options ($text): $@") if $@;
     return @list == 1 ? $list[0] : undef;
@@ -94,15 +101,35 @@ sub _evaluate ($text, $package) {
 # $line in $text and returns (parameter names, body without its braces,
 # starting at its line).
 sub extract_sub ($text, $name, $line) {
-    my $label = defined $name ? "sub $name"             : 'the anonymous sub';
-    my $decl  = defined $name ? qr/\bsub\s+\Q$name\E\b/ : qr/\bsub\b(?=\s*[(:{])/;
+    my $label = defined $name ? "sub $name" : 'the anonymous sub';
+
+    # sub NAME or sub Package::NAME; an anonymous sub is "sub" followed by a
+    # signature, an attribute or its block (possibly on the next line).
+    my $decl  = defined $name ? qr/\bsub\s+(?:\w*::)*\Q$name\E\b/ : qr/\bsub\b(?=\s*(?:[(:{]|\z))/;
     my @lines = split /^/, $text;
+
+    # Searched in the whole text without comments ($#array is not one),
+    # because the declaration may span lines ("sub\nname"); each match is
+    # attributed to the line of its "sub".
+    my @stripped = map { s{(?<![\$\@])#.*}{}r } @lines;
+    my $code     = join '', @stripped;
+    my @start;    # offset of the start of each line
+    my $offset = 0;
+    for my $l (@stripped) { push @start, $offset; $offset += length $l }
+    my @counts;
+    while ($code =~ /$decl/g) {
+        my $at = $-[0];
+        my ($lo, $hi) = (0, $#start);    # the last line starting at or before $at
+        while ($lo < $hi) {
+            my $mid = ($lo + $hi + 1) >> 1;
+            if   ($start[$mid] <= $at) { $lo = $mid }
+            else                       { $hi = $mid - 1 }
+        }
+        $counts[$lo]++;
+    }
     my $from;
     for (my $i = $line - 1; $i >= 0; $i--) {
-        next unless $i <= $#lines;
-        my $code = $lines[$i] =~ s{(?<![\$\@])#.*}{}sr;    # not in a comment ($#array is not one)
-        my $count = () = $code =~ /$decl/g;
-        next unless $count;
+        my $count = $counts[$i] or next;
 
         # The source tells subs apart by line only: two anonymous subs on one
         # line would be indistinguishable.
@@ -113,7 +140,7 @@ sub extract_sub ($text, $name, $line) {
     }
     Carp::croak("PerCUDA: cannot find $label in its source file") unless defined $from;
     my $src = join '', @lines[ $from .. $#lines ];
-    $src =~ /\G.*?$decl\s*/gcs;
+    $src =~ /\G.*?$decl/gcs;
 
     my $balanced = sub ($open, $close) {    # from just after $open to its $close
         my ($depth, $start) = (1, pos $src);
@@ -127,15 +154,19 @@ sub extract_sub ($text, $name, $line) {
         Carp::croak("PerCUDA: unbalanced '$open' in $label");
     };
 
+    # What Perl accepts between "sub NAME" and the block: comments and white
+    # space anywhere, attributes after a colon (each name with its arguments
+    # directly after it; further attributes with or without another colon),
+    # and the signature.
     my $signature;
+    my $attributes = 0;
     while (1) {
-        if ($src =~ /\G:\s*\w+/gc) {    # an attribute; its arguments follow without a space
-            $balanced->("(", ")") if $src =~ /\G\(/gc;
-            $src =~ /\G\s*/gc;
-        }
-        elsif ($src =~ /\G\(/gc) { $signature = $balanced->('(', ')'); $src =~ /\G\s*/gc }
-        elsif ($src =~ /\G\{/gc) { last }
-        else                     { Carp::croak("PerCUDA: cannot parse the declaration of $label") }
+        $src =~ /\G$SKIP/gc;
+        if    ($src =~ /\G:/gc)                  { $attributes = 1 }
+        elsif ($attributes && $src =~ /\G\w+/gc) { $balanced->("(", ")") if $src =~ /\G\(/gc }
+        elsif ($src =~ /\G\(/gc)                 { $signature = $balanced->('(', ')') }
+        elsif ($src =~ /\G\{/gc)                 { last }
+        else                                     { Carp::croak("PerCUDA: cannot parse the declaration of $label") }
     }
     Carp::croak("PerCUDA: kernel $label needs a signature naming its arguments, e.g. sub (\$in, \$out) { ... }")
         unless defined $signature;
@@ -198,6 +229,8 @@ sub _install ($pkg, $cv, $attribute) {
     my ($types, $options) = parse_attribute($attribute, $pkg);
     my $name = B::svref_2object($cv)->GV->NAME;
     Carp::croak('PerCUDA: :GPU needs a named sub') if $name eq '__ANON__';
+    Carp::croak("PerCUDA: :GPU needs a package sub, but '$name' is a lexical sub (my sub or state sub)")
+        if B::svref_2object($cv)->CvFLAGS & B::CVf_LEXICAL();
     my ($names, $body, $package) = __PACKAGE__->source_of($cv);
     $SOURCE{ 0 + $cv } = [ $names, $body, $package ];
     my %args = (%$options, source => $cv);
@@ -206,6 +239,22 @@ sub _install ($pkg, $cv, $attribute) {
             unless @$names == @$types;
         Carp::croak("PerCUDA: :GPU gives the types twice (in the list and in 'argument')") if $options->{argument};
         $args{argument} = [ map { $names->[$_] => $types->[$_] } 0 .. $#$names ];
+    }
+
+    # What names the parameters can be checked now, not at the first call.
+    my %param     = map { $_ => 1 } @$names;
+    my $arguments = $options->{argument} // [];
+    for (my $i = 0; $i < @$arguments; $i += 2) {
+        Carp::croak("PerCUDA: argument '$arguments->[$i]' is not a parameter of sub $name")
+            unless $param{ $arguments->[$i] };
+    }
+    my $listed = sub ($value) { ref $value ? @$value : defined $value ? ($value) : () };
+    for my $returned ($listed->($options->{returns})) {
+        Carp::croak("PerCUDA: '$returned' in returns is not an argument of sub $name") unless $param{$returned};
+    }
+    for my $size ($listed->($options->{size})) {
+        next if $size =~ /\A[0-9]+\z/;
+        Carp::croak("PerCUDA: size '$size' is not an argument of sub $name") unless $param{$size};
     }
 
     # Built on the first call, when the package's constants all exist, from
@@ -220,7 +269,11 @@ sub _install ($pkg, $cv, $attribute) {
         }
         return $runner;
     };
-    $kernel                   = sub (@values) { return $build->()->run(@values) };
+    $kernel = sub (@values) { PerCUDA::_not_in_thread(); return $build->()->run(@values) };
+
+    # the sub keeps a prototype given with :prototype(...)
+    my $prototype = prototype $cv;
+    Scalar::Util::set_prototype(\&$kernel, $prototype) if defined $prototype;
     $KERNEL{ 0 + $kernel }    = $build;
     $ATTRIBUTE{ 0 + $kernel } = \%args;
     push @KEEP, $kernel;    # never freed, so its address is never reused by another sub
@@ -232,8 +285,10 @@ sub _install ($pkg, $cv, $attribute) {
 # PerCUDA::configure: the options (a PerCUDA::Context) of the :GPU subs of
 # $package, and of PerCUDA::array called from it.
 sub configure ($class, $package, @options) {
+    local $@;    # loading modules and building the context must not clobber the caller's $@
     require PerCUDA::Context;
-    if (@options == 1 && ref $options[0] && eval { $options[0]->isa('PerCUDA::Context') }) {
+    if (@options == 1 && ref $options[0] && Scalar::Util::blessed($options[0]) && $options[0]->isa('PerCUDA::Context'))
+    {
         return $CONFIG{$package} = $options[0];
     }
     my %options = @options == 1 && ref $options[0] eq 'HASH' ? %{ $options[0] } : ();
@@ -256,6 +311,7 @@ sub configure ($class, $package, @options) {
 my %DEFAULT_CONTEXT;
 
 sub package_context ($class, $package) {
+    local $@;    # loading a module must not clobber the caller's $@
     require PerCUDA::Context;
     return $CONFIG{$package} // ($DEFAULT_CONTEXT{$package} //= PerCUDA::Context->new);
 }
