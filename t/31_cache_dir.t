@@ -35,7 +35,18 @@ is dir({ PERCUDA_CACHE_DIR => '', XDG_CACHE_HOME => '/xdg' }), '/xdg/percuda',
     'an empty PERCUDA_CACHE_DIR falls to XDG_CACHE_HOME';
 is dir({ PERCUDA_CACHE_DIR => '/env' }, cache_dir => ''),    '/env', "cache_dir => '' is unset";
 is dir({ PERCUDA_CACHE_DIR => '/env' }, cache_dir => undef), '/env', 'cache_dir => undef is unset';
-is dir({ HOME => '' }), File::Spec->catdir(File::Spec->tmpdir, '.cache', 'percuda'), 'an empty HOME is unset';
+my $passwd_home = (getpwuid $<)[7];
+is dir({ HOME => '' }), (length($passwd_home // '') ? File::Spec->catdir($passwd_home, '.cache', 'percuda') : undef),
+    'an empty HOME falls to the home in the password database, never to a shared directory';
+
+{
+    no warnings 'redefine';
+    local *PerCUDA::Compiler::_home = sub { undef };
+    my $c = with_env({ HOME => '' }, sub { compiler() });
+    is $c->{cache_dir},                   undef,          'no home directory: no cache directory';
+    is scalar($c->cache_path('source')),  undef,          'no cache path without a cache directory';
+    is dir({ XDG_CACHE_HOME => '/xdg' }), '/xdg/percuda', 'XDG_CACHE_HOME still works without a home';
+}
 
 like with_env({ PERCUDA_CACHE_DIR => '' }, sub { compiler()->cache_path('source') }),
     qr{\A/home/someone/\.cache/percuda/[0-9a-f]{32}\.bin\z}, 'the cache path is below the default directory';
