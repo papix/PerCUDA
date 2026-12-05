@@ -382,7 +382,9 @@ sub _pl_const ($t, $name) {
 }
 
 sub _pl_expr ($t, $e) {
-    my $round = $t eq 'f' ? sub ($code) { "unpack('f', pack('f', $code))" } : sub ($code) { "($code)" };
+
+    # doubles are rounded too: perl does + - * on integral values as 64-bit integers
+    my $round = sub ($code) { "unpack('$t', pack('$t', $code))" };
     return $e =~ /\A[A-Z]/ ? _pl_const($t, $e) : "\$$e" unless ref $e;
     my ($op, @a) = @$e;
     return $round->(_pl_expr($t, $a[0]) . " $op " . _pl_expr($t, $a[1]))   if $op =~ /\A[-+*\/]\z/;

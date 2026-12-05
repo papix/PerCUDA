@@ -33,6 +33,7 @@ sub generate ($self) {
     push @params, '$percuda_xs';    # optional: the x indices to run (array reference)
 
     my $out = "sub {\n    my (" . join(', ', @params) . ") = \@_;\n";
+    $out .= "    no warnings 'imprecision';\n";    # \$v++ on a large double, as the GPU does silently
     $out .= "    my \$percuda_t;\n";    # scratch of _f2i
 
     # scalars convert as the GPU engine passes them (see Engine::GPU::_scalar_arg)
@@ -57,8 +58,19 @@ sub generate ($self) {
     $self->{rows}    = [];    # per axis: the arrays whose row is looked up in its loop
     $self->{written} = { map { $_->{name} => $_->{written} } @{ $an->args } };
 
+    # A scalar argument the kernel assigns is a private copy in each GPU thread.
+    my %copied;
+    walk(
+        $an->ast,
+        sub ($n) {
+            my $sym = $n->{sym};
+            $copied{ $sym->{cname} } = 1
+                if $n->{t} eq 'var' && !$sym->{index} && !$sym->{array} && $sym->{fixed} && $assigned->{ refaddr $sym };
+        }
+    );
+
     my $inner = @axes + 1;
-    my $body  = join '', map { _ind($inner) . "my \$$_ = \$$_;\n" } sort keys %moved;
+    my $body  = join '', map { _ind($inner) . "my \$$_ = \$$_;\n" } sort keys %moved, sort keys %copied;
     $body .= join '', map { $self->_stmt($_, $inner) } @{ $an->ast->{body} };
 
     my $level = 1;
@@ -135,8 +147,11 @@ sub _stmt ($self, $s, $level) {
         my $init = $s->{init} ? $self->_cast($s->{sym}{type}, $s->{init}) : '0';
         return "${ind}my \$$s->{sym}{cname} = $init;\n";
     }
-    return $ind . $self->_void($s->{e}) . ";\n"    if $t eq 'expr';
-    return $ind . $self->_block($s, $level) . "\n" if $t eq 'block';
+    return $ind . $self->_void($s->{e}) . ";\n" if $t eq 'expr';
+    if ($t eq 'block') {
+        return '' unless @{ $s->{body} };    # `{ }` as a statement would parse as an anonymous hash
+        return $ind . $self->_block($s, $level) . "\n";
+    }
     if ($t eq 'if') {
         my @parts = map { '(' . $self->_bool($_->[0]) . ') ' . $self->_block($_->[1], $level) } @{ $s->{conds} };
         my $out   = "${ind}if " . join(' elsif ', @parts);
@@ -326,7 +341,7 @@ sub _expr ($self, $e) {
     }
     if ($t eq 'pre' || $t eq 'post') {
         my $type = $an->type_of($e->{e});
-        if ($type eq 'd' || !$self->{exact}) {
+        if (!$self->{exact}) {
             my $var = $self->_expr($e->{e});
             return $t eq 'pre' ? "($e->{op}$var)" : "($var$e->{op})";
         }
@@ -334,7 +349,7 @@ sub _expr ($self, $e) {
         return $self->_once(
             $e->{e},
             sub ($var) {
-                my $new = $self->_round($type, "$var $op 1");
+                my $new = $self->_round($type, "$var $op 1", 1);
                 return $t eq 'pre' ? "($var = $new)" : "do { my \$percuda_old = $var; $var = $new; \$percuda_old }";
             }
         );
@@ -354,7 +369,7 @@ sub _expr ($self, $e) {
             return '(' . $self->_expr($e->{lhs}) . " $op " . $self->_cast($type, $e->{rhs}) . ')';
         }
         my $rtype  = $an->type_of($e->{rhs});
-        my $native = $type eq 'd' || (!$self->{exact} && ($type eq 'f' || $rtype eq 'i'));
+        my $native = ($type eq 'd' && !$self->{exact}) || (!$self->{exact} && ($type eq 'f' || $rtype eq 'i'));
         if (($op eq '+=' || $op eq '-=' || $op eq '*=') && $native) {
             return '(' . $self->_expr($e->{lhs}) . " $op " . $self->_expr($e->{rhs}) . ')';
         }
@@ -438,7 +453,7 @@ sub _expr ($self, $e) {
                 : "PerCUDA::Runtime::div($l, $r)";
             return $self->_round($type, $code);
         }
-        return $self->_round($type, "($l $op $r)");
+        return $self->_round($type, "($l $op $r)", $op eq '+' || $op eq '-' || $op eq '*');
     }
     error("unsupported expression '$t'");
 }
@@ -471,8 +486,13 @@ sub _grid_size ($self, $e) {
 # mode, single precision values are rounded (rounding every float result of
 # + - * / and sqrt computed in double gives exactly the single precision
 # result) and integers wrap around at 32 bits.
-sub _round ($self, $type, $code) {
+#
+# $arith marks the result of + - * on doubles: Perl computes those on integral
+# values as 64-bit integers, which is exact beyond what a double holds
+# (123456789.0 * 123456789.0), so the exact result is rounded once to a double.
+sub _round ($self, $type, $code, $arith = 0) {
     return $code unless $self->{exact};
+    return "unpack('d', pack('d', $code))"                    if $arith && $type eq 'd';
     return "unpack('f', pack('f', $code))"                    if $type eq 'f';
     return "(($code + 2147483648) % 4294967296 - 2147483648)" if $type eq 'i';
     return $code;

@@ -128,6 +128,11 @@ subtest 'write analysis' => sub {
 
     ok analyze('$out->[$x][0] = 1; $out->[$x][$y] += 2;')->writes_own_rows, 'all stores use $x first';
     ok !analyze('$out->[$y][$x] = 1;')->writes_own_rows,                    'store into another row';
+    ok !analyze('$out->[$x][$y] = $out->[$x-1][$y] + 1;')->writes_own_rows, 'read of a row another thread writes';
+    ok !analyze('$out->[$x][$y] = $a->[$x][$y]; $a->[$x][$y] = $out->[$y][$x];')->writes_own_rows,
+        'read of another row of a written array';
+    ok analyze('$out->[$x][$y] = $a->[$x-1][$y] + $out->[$x][$y-1];')->writes_own_rows,
+        'reads of other rows of arrays never written';
 };
 
 done_testing;

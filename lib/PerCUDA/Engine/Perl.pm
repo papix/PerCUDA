@@ -395,8 +395,8 @@ sub powi_d ($x, $n) {
     return _powi_zero($x, $n) if $x == 0 && $n != 0;
     my ($r, $m) = (1.0, abs int $n);
     while ($m) {
-        $r *= $x if $m & 1;
-        $x *= $x;
+        $r = unpack 'd', pack 'd', $r * $x if $m & 1;    # integral doubles multiply as exact integers
+        $x = unpack 'd', pack 'd', $x * $x;
         $m >>= 1;
     }
     return $n >= 0 ? $r : $r != 0 ? 1.0 / $r : div0(1.0, $r);

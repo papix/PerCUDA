@@ -410,8 +410,9 @@ from `constant => { ... }` would need `our $NAME` to compile under
 In both forms, the sub is not sent to the GPU as a whole: its body is a
 kernel, run once per element of the grid, in the kernel language (see
 ["KERNEL LANGUAGE"](#kernel-language)). It is read from the source file (when it is passed to
-`new` or a `:GPU` sub is compiled), so it must be in a file (not
-`perl -e` or a string `eval`; see ["STRING KERNELS"](#string-kernels)); it never runs as
+`new` or a `:GPU` sub is compiled), so it must be in a real file: a sub
+declared in `perl -e` or a string `eval` cannot be a kernel (see
+["STRING KERNELS"](#string-kernels)). It never runs as
 Perl, so it cannot see variables outside the sub (pass them as arguments, or
 use constants). `use PerCUDA` enables the `:GPU` attribute in the calling
 package and imports `thread_index` and `grid_size` into it, so that the
@@ -580,6 +581,8 @@ reads 0 (or counts negative indices from the end) and grows the array on
 writes. Use `check` while developing a kernel.
 - Perl keeps integral values as integers, so it loses the sign of a
 negative zero (`0.0 * -1`), and dividing by it gives inf instead of -inf.
+A product with a zero factor (`0 * -$x`) and `**` with a negative base whose
+result underflows can also give `+0.0` where the GPU gives `-0.0`.
 
 # PERFORMANCE
 

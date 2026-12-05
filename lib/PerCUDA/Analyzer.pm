@@ -565,6 +565,24 @@ sub _analyze_writes ($self) {
             $own_rows = 0 if $target && $target->{t} eq 'elem' && !$is_thread_var->($target->{idx}[0], 0);
         }
     );
+
+    # An array that is written must also be read only through the thread's own
+    # row: reading a row that another thread writes depends on the order of the
+    # threads, which processes do not keep.
+    my %stored;
+    walk(
+        $self->{ast},
+        sub ($n) {
+            my $target = $n->{t} eq 'assign' ? $n->{lhs} : ($n->{t} eq 'pre' || $n->{t} eq 'post') ? $n->{e} : undef;
+            $stored{ $target->{name} } = 1 if $target && $target->{t} eq 'elem';
+        }
+    );
+    walk(
+        $self->{ast},
+        sub ($n) {
+            $own_rows = 0 if $n->{t} eq 'elem' && $stored{ $n->{name} } && !$is_thread_var->($n->{idx}[0], 0);
+        }
+    );
     $self->{writes_own_rows} = $own_rows ? 1 : 0;
 
     # Top-level stores reached by every thread: no return before them.

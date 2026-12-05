@@ -147,7 +147,7 @@ sub _block ($self) {
 }
 
 sub _statement ($self) {
-    return { t => q{block}, body => [] } if $self->_accept(op => q{;});    # empty statement
+    return if $self->_accept(op => q{;});    # empty statement: no node (call in list context)
     my $tok = $self->_peek;
 
     return $self->_block if $tok->{type} eq 'op' && $tok->{value} eq '{';

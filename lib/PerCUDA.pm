@@ -1068,8 +1068,9 @@ C<strict>.
 In both forms, the sub is not sent to the GPU as a whole: its body is a
 kernel, run once per element of the grid, in the kernel language (see
 L</KERNEL LANGUAGE>). It is read from the source file (when it is passed to
-C<new> or a C<:GPU> sub is compiled), so it must be in a file (not
-C<perl -e> or a string C<eval>; see L</STRING KERNELS>); it never runs as
+C<new> or a C<:GPU> sub is compiled), so it must be in a real file: a sub
+declared in C<perl -e> or a string C<eval> cannot be a kernel (see
+L</STRING KERNELS>). It never runs as
 Perl, so it cannot see variables outside the sub (pass them as arguments, or
 use constants). C<use PerCUDA> enables the C<:GPU> attribute in the calling
 package and imports C<thread_index> and C<grid_size> into it, so that the
@@ -1266,6 +1267,8 @@ writes. Use C<check> while developing a kernel.
 
 =item * Perl keeps integral values as integers, so it loses the sign of a
 negative zero (C<0.0 * -1>), and dividing by it gives inf instead of -inf.
+A product with a zero factor (C<0 * -$x>) and C<**> with a negative base whose
+result underflows can also give C<+0.0> where the GPU gives C<-0.0>.
 
 =back
 
