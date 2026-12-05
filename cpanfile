@@ -11,7 +11,7 @@ requires 'parent';
 
 # Only the gpu engine needs it (https://github.com/papix/CUDA-DriverAPI);
 # without it, kernels run on the perl engine.
-recommends 'CUDA::DriverAPI', '0.02';
+recommends 'CUDA::DriverAPI', 'v0.0.1';
 
 # Optional: array arguments may be PDL ndarrays; PerCUDA never loads PDL itself.
 recommends 'PDL', '2.106';

@@ -29,12 +29,9 @@ echo '== perlcritic'
 perlcritic --profile xt/perlcriticrc lib || status=1
 
 echo '== English only'
-# The repository is written in English; flag Japanese text in tracked files.
-# Perl decodes the files as UTF-8 itself, so the locale does not matter.
-git ls-files -z --cached --others --exclude-standard | xargs -0 perl -CSD -nle '
-    if (/[\p{Han}\p{Hiragana}\p{Katakana}]/) { print "$ARGV: Japanese text"; $found = 1; close ARGV }
-    END { exit($found ? 1 : 0) }
-' || status=1
+# The repository is written in English: files and commit messages.
+perl author/check-english.pl || status=1
+perl author/check-english.pl --commits || status=1
 
 echo '== actionlint'
 actionlint || status=1

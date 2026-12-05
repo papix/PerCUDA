@@ -545,9 +545,9 @@ Others:
 
 Perl 5.40 or later. The GPU engine needs [CUDA::DriverAPI](https://metacpan.org/pod/CUDA%3A%3ADriverAPI) with NVRTC (CUDA
 12.0 or later) and an NVIDIA GPU; without them, kernels run on the perl
-engine (`engine => 'gpu'` croaks with the reason). The object API of
-CUDA::DriverAPI (`CUDA::DriverAPI->device`) is required; older versions
-are reported as such. [PDL](https://metacpan.org/pod/PDL) is optional.
+engine (`engine => 'gpu'` croaks with the reason). CUDA::DriverAPI
+v0.0.1 or later is required (its object API, `CUDA::DriverAPI->device`);
+older development versions are reported as such. [PDL](https://metacpan.org/pod/PDL) is optional.
 
 # VERSIONING
 
