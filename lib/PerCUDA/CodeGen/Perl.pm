@@ -33,9 +33,12 @@ sub generate ($self) {
     push @params, '$percuda_xs';    # optional: the x indices to run (array reference)
 
     my $out = "sub {\n    my (" . join(', ', @params) . ") = \@_;\n";
+    $out .= "    my \$percuda_t;\n";    # scratch of _f2i
+
+    # scalars convert as the GPU engine passes them (see Engine::GPU::_scalar_arg)
     for my $arg (grep { $_->{kind} eq 'scalar' } @{ $an->args }) {
         my $value = "\$p_$arg->{name}";
-        $value = "int($value)"              if $arg->{type} eq 'i';
+        $value = $arg->{type} eq 'i' ? "(PerCUDA::Data::int32($value))[0]" : "(0 + $value)";
         $value = $self->_round('f', $value) if $arg->{type} eq 'f';
         $out .= "    my \$v_$arg->{name} = $value;\n";
     }
@@ -160,8 +163,8 @@ sub _stmt ($self, $s, $level) {
     if ($t eq 'foreach') {
         return
               "${ind}for my \$$s->{sym}{cname} ("
-            . $self->_expr($s->{from}) . ' .. '
-            . $self->_expr($s->{to}) . ') '
+            . $self->_cast('i', $s->{from}, 1) . ' .. '
+            . $self->_cast('i', $s->{to},   1) . ') '
             . $self->_block($s->{body}, $level) . "\n";
     }
     return "${ind}last;\n"                if $t eq 'last';
@@ -190,6 +193,13 @@ sub _counting_loop ($self, $s) {
 
     my $limit = $cond->{r};
     return unless $an->type_of($limit) eq 'i' && $an->type_of($init->{init}) eq 'i';
+
+    # $i <= 2147483647 never ends on the GPU ($i wraps around), but a range
+    # does: <= only with a literal limit below that
+    return
+           if $self->{exact}
+        && $cond->{op} eq '<='
+        && !($limit->{t} eq 'num' && $limit->{value} < 2147483647);
     my $simple = 1;
     my @vars;
     walk(
@@ -214,26 +224,66 @@ sub _void ($self, $e) {
 }
 
 # Converts like a C cast: truncation to int, rounding to single precision.
-sub _cast ($self, $type, $e) {
+# $saturate forces the saturating float to int conversion also in mode
+# 'fast': the GPU always saturates, and loop bounds and check => 1 indices
+# must not turn inf or nan into a perl error or a different message.
+sub _cast ($self, $type, $e, $saturate = 0) {
     my $code = $self->_expr($e);
     my $from = $self->{an}->type_of($e);
-    return $code        if $from eq $type;
-    return "int($code)" if $type eq 'i';
+    return $code                         if $from eq $type;
+    return $self->_f2i($code, $saturate) if $type eq 'i';
     return $self->_round($type, $code);
+}
+
+# A float converted to int as the GPU does (percuda_f2i): truncated,
+# saturated at the int range, nan as 0. Perl's int() keeps large values, inf
+# and nan.
+sub _f2i ($self, $code, $saturate = 0) {
+    return "int($code)" unless $self->{exact} || $saturate;
+    return "((\$percuda_t = $code) != \$percuda_t ? 0 : \$percuda_t >= 2147483647 ? 2147483647"
+        . " : \$percuda_t <= -2147483648 ? -2147483648 : int \$percuda_t)";
 }
 
 sub _num ($self, $e) {
     return sprintf('%d', $e->{value}) unless $e->{float};
     my $value = $self->{exact} && $self->{an}->real eq 'f' ? unpack('f', pack('f', $e->{value})) : $e->{value};
-    my $s     = sprintf('%.17g', $value);
+    return '(9**9**9)' if $value == 9**9**9;    # beyond the range of the precision
+    my $s = sprintf('%.17g', $value);
     return $s =~ /[.e]/ ? $s : "$s.0";
+}
+
+# The operands of a comparison, converted as C does: an int compared with a
+# float is converted to float first (16777217 == 16777216.0 is true).
+sub _compared ($self, $e) {
+    my ($l, $r) = @$e{qw(l r)};
+    my %type = map { $_ => $self->{an}->type_of($_) } $l, $r;
+    my @code = map { $self->_expr($_) } $l, $r;
+    if ($self->{exact} && $type{$l} ne $type{$r} && grep { $_ eq 'f' } values %type) {
+        $code[$_] = $self->_round('f', $code[$_]) for grep { $type{ ($l, $r)[$_] } eq 'i' } 0, 1;
+    }
+    return @code;
+}
+
+# An element whose indices have no side effects can be evaluated twice;
+# others ($a->[$i++] += 1) are evaluated once, through a reference.
+sub _pure_place ($e) {
+    return 1 unless $e->{t} eq 'elem';
+    return !grep { !is_pure($_) } @{ $e->{idx} };
+}
+
+# Code that evaluates the place $e once, as $$ref, around $body (a code
+# reference that receives the place's code and returns the expression).
+sub _once ($self, $e, $body) {
+    return $body->($self->_expr($e)) if _pure_place($e);
+    my $ref = 'percuda_ref' . $self->{an}->new_id;
+    return "do { my \$$ref = \\" . $self->_expr($e) . '; ' . $body->("\$\$$ref") . ' }';
 }
 
 # An expression whose value is only tested for truth needs no 0/1 normalization.
 sub _bool ($self, $e) {
     my $t = $e->{t};
     if ($t eq 'bin' && $CMP{ $e->{op} }) {
-        return '(' . $self->_expr($e->{l}) . " $e->{op} " . $self->_expr($e->{r}) . ')';
+        return '(' . join(" $e->{op} ", $self->_compared($e)) . ')';
     }
     if ($t eq 'bin' && ($e->{op} eq '&&' || $e->{op} eq '||')) {
         return '(' . $self->_bool($e->{l}) . " $e->{op} " . $self->_bool($e->{r}) . ')';
@@ -245,8 +295,8 @@ sub _bool ($self, $e) {
 sub _expr ($self, $e) {
     my $an = $self->{an};
     my $t  = $e->{t};
-    return $self->_num($e)      if $t eq 'num';
-    return "\$$e->{sym}{cname}" if $t eq 'var';
+    return $self->_num($e) if $t eq 'num';
+    return $e->{sym}{code} // "\$$e->{sym}{cname}" if $t eq 'var';    # code: a place (see _once)
     if ($t eq 'elem') {
         if ($self->{check}) {    # a reference to the element, after checking every index
             my @names  = @{ $an->thread_names };
@@ -257,7 +307,7 @@ sub _expr ($self, $e) {
                   "\${ PerCUDA::Runtime::at(\$v_$e->{name}, '$e->{name}', "
                 . ($e->{line} // 0)
                 . ", [$thread], "
-                . join(', ', map { $self->_expr($_) } @{ $e->{idx} }) . ') }';
+                . join(', ', map { $self->_cast('i', $_, 1) } @{ $e->{idx} }) . ') }';
         }
         my $hoisted = $self->_hoisted($e);
         my @idx     = @{ $e->{idx} };
@@ -266,20 +316,28 @@ sub _expr ($self, $e) {
     }
     if ($t eq 'un') {
         my $inner = $self->_expr($e->{e});
-        if ($e->{op} eq '-' && $e->{e}{t} eq 'num' && !$e->{e}{float} && $e->{e}{value} <= 2147483648) {
-            return sprintf '(%d)', -$e->{e}{value};    # a negative int literal needs no wrapping
+        if ($e->{op} eq '-' && $e->{e}{t} eq 'num' && !$e->{e}{float}) {    # int literals are 32-bit
+            my $v = $e->{e}{value};
+            return sprintf '(%d)', $v == -2147483648 ? $v : -$v;
         }
         return $self->_round($an->type_of($e) eq 'i' ? 'i' : 'd', "(-$inner)") if $e->{op} eq '-';
         return '(' . $self->_bool($e->{e}) . ' ? 0 : 1)'                       if $e->{op} eq '!';
-        return "PerCUDA::Runtime::bnot($inner)";
+        return 'PerCUDA::Runtime::bnot(' . $self->_cast('i', $e->{e}) . ')';
     }
     if ($t eq 'pre' || $t eq 'post') {
-        my $var  = $self->_expr($e->{e});
         my $type = $an->type_of($e->{e});
-        return $t eq 'pre' ? "($e->{op}$var)" : "($var$e->{op})" if $type eq 'd' || !$self->{exact};
-        my $op  = substr $e->{op}, 0, 1;
-        my $new = $self->_round($type, "$var $op 1");
-        return $t eq 'pre' ? "($var = $new)" : "do { my \$percuda_old = $var; $var = $new; \$percuda_old }";
+        if ($type eq 'd' || !$self->{exact}) {
+            my $var = $self->_expr($e->{e});
+            return $t eq 'pre' ? "($e->{op}$var)" : "($var$e->{op})";
+        }
+        my $op = substr $e->{op}, 0, 1;
+        return $self->_once(
+            $e->{e},
+            sub ($var) {
+                my $new = $self->_round($type, "$var $op 1");
+                return $t eq 'pre' ? "($var = $new)" : "do { my \$percuda_old = $var; $var = $new; \$percuda_old }";
+            }
+        );
     }
     if ($t eq 'cond') {
         my $type = $an->type_of($e);
@@ -290,22 +348,29 @@ sub _expr ($self, $e) {
             . $self->_cast($type, $e->{b}) . ')';
     }
     if ($t eq 'assign') {
-        my $lhs  = $self->_expr($e->{lhs});
         my $type = $an->type_of($e->{lhs});
         my $op   = $e->{op};
-        return "($lhs $op " . $self->_cast($type, $e->{rhs}) . ')' if $op eq '=' || $op eq '||=' || $op eq '&&=';
+        if ($op eq '=' || $op eq '||=' || $op eq '&&=') {    # Perl's ||= and &&= evaluate the place once
+            return '(' . $self->_expr($e->{lhs}) . " $op " . $self->_cast($type, $e->{rhs}) . ')';
+        }
         my $rtype  = $an->type_of($e->{rhs});
         my $native = $type eq 'd' || (!$self->{exact} && ($type eq 'f' || $rtype eq 'i'));
         if (($op eq '+=' || $op eq '-=' || $op eq '*=') && $native) {
-            return "($lhs $op " . $self->_expr($e->{rhs}) . ')';
+            return '(' . $self->_expr($e->{lhs}) . " $op " . $self->_expr($e->{rhs}) . ')';
         }
-        my $bin = { t => 'bin', op => ($op =~ s/=\z//r), l => $e->{lhs}, r => $e->{rhs} };
-        return "($lhs = " . $self->_cast($type, $bin) . ')';
+        return $self->_once(
+            $e->{lhs},
+            sub ($place) {
+                my $var = { t => 'var', sym => { code => $place, type => $type } };
+                my $bin = { t => 'bin', op  => ($op =~ s/=\z//r), l => $var, r => $e->{rhs} };
+                return "($place = " . $self->_cast($type, $bin) . ')';
+            }
+        );
     }
     if ($t eq 'call') {
         my $type = $an->type_of($e);
-        return 'int(' . $self->_expr($e->{args}[0]) . ')' if $e->{name} eq 'int';
-        return 'abs(' . $self->_expr($e->{args}[0]) . ')' if $e->{name} eq 'abs';
+        return $self->_cast('i', $e->{args}[0])                                 if $e->{name} eq 'int';
+        return $self->_round($type, 'abs(' . $self->_expr($e->{args}[0]) . ')') if $e->{name} eq 'abs';    # abs(INT_MIN)
         my $name = $e->{name};
         if ($name eq 'random') {    # integer arithmetic only: identical in every mode
             return "PerCUDA::Runtime::random_$type(" . join(', ', map { $self->_cast('i', $_) } @{ $e->{args} }) . ')';
@@ -333,7 +398,10 @@ sub _expr ($self, $e) {
             return $op eq '||' ? "($lc ? $lt : $rt)" : "($lc ? $rt : $lt)";
         }
         if ($BITOP{$op}) {
-            return "PerCUDA::Runtime::$BITOP{$op}(" . $self->_expr($e->{l}) . ', ' . $self->_expr($e->{r}) . ')';
+            return
+                  "PerCUDA::Runtime::$BITOP{$op}("
+                . $self->_cast('i', $e->{l}) . ', '
+                . $self->_cast('i', $e->{r}) . ')';
         }
         if ($op eq '**') {
 
@@ -352,6 +420,10 @@ sub _expr ($self, $e) {
         # division and modulus by zero give inf/nan and 0 as on the GPU, instead of dying
         if ($op eq '%') {
             my ($l, $r) = ($self->_expr($e->{l}), $self->_expr($e->{r}));
+
+            # float operands are converted to 64-bit ints as on the GPU (percuda_f2ll)
+            return "PerCUDA::Runtime::mod_f($l, $r)"
+                if $self->{exact} && grep { $an->type_of($_) ne 'i' } $e->{l}, $e->{r};
             return "($l % $r)" if $self->_grid_size($e->{r});    # never zero inside the loops
             return "PerCUDA::Runtime::mod($l, $r)" unless is_pure($e->{r});
             my $test = $an->type_of($e->{r}) eq 'i' ? $r : "int($r)";

@@ -11,9 +11,33 @@ our $KERNEL_NAME = 'percuda_kernel';
 
 my %CTYPE = (i => 'int', f => 'float', d => 'double');
 
+# Signed overflow, shifts by 32 or more and out-of-range float to int
+# conversions are undefined behavior in C++, which NVRTC may exploit when it
+# can see constants (it folds a + 1 > a to true). The helpers give them the
+# behavior of the hardware, which PerCUDA::Runtime reproduces on the perl
+# engine: ints wrap around at 32 bits, shift amounts outside 0..31 shift every
+# bit out, and float to int conversions saturate, with nan as 0.
 my $PRELUDE = <<'C';
+static __device__ inline int percuda_add(int a, int b) { return (int)((unsigned)a + (unsigned)b); }
+static __device__ inline int percuda_sub(int a, int b) { return (int)((unsigned)a - (unsigned)b); }
+static __device__ inline int percuda_mul(int a, int b) { return (int)((unsigned)a * (unsigned)b); }
+static __device__ inline int percuda_neg(int a) { return (int)(0u - (unsigned)a); }
+static __device__ inline int percuda_inc(int *p, int d) { return *p = percuda_add(*p, d); }
+static __device__ inline int percuda_postinc(int *p, int d) { int old = *p; *p = percuda_add(old, d); return old; }
+static __device__ inline int percuda_shl(int a, int n) { return (unsigned)n < 32u ? (int)((unsigned)a << n) : 0; }
+static __device__ inline int percuda_shr(int a, int n) { return (unsigned)n < 32u ? a >> n : (a < 0 ? -1 : 0); }
+static __device__ inline int percuda_f2i(float v) {    /* no double arithmetic: slow on most GPUs */
+    return v != v ? 0 : v >= 2147483648.0f ? 2147483647 : v < -2147483648.0f ? (-2147483647 - 1) : (int)v;
+}
+static __device__ inline int percuda_f2i(double v) {
+    return v != v ? 0 : v >= 2147483647.0 ? 2147483647 : v <= -2147483648.0 ? (-2147483647 - 1) : (int)v;
+}
+static __device__ inline long long percuda_f2ll(double v) {
+    return v != v ? 0 : v >= 9223372036854775807.0 ? 9223372036854775807LL
+         : v <= -9223372036854775808.0 ? (-9223372036854775807LL - 1) : (long long)v;
+}
 static __device__ inline long long percuda_mod(long long a, long long b) {
-    if (b == 0) return 0;
+    if (b == 0 || b == -1) return 0;    /* b == -1 also avoids LLONG_MIN % -1 */
     long long r = a % b;
     if (r != 0 && ((r < 0) != (b < 0))) r += b;
     return r;
@@ -26,7 +50,7 @@ static __device__ inline int percuda_mod_i(int a, int b) {
 }
 static __device__ inline int percuda_powi_i(int x, int n) {
     int r = 1;
-    while (n > 0) { if (n & 1) r *= x; x *= x; n >>= 1; }
+    while (n > 0) { if (n & 1) r = percuda_mul(r, x); x = percuda_mul(x, x); n >>= 1; }
     return r;
 }
 static __device__ inline float percuda_powi_f(float x, int n) {
@@ -41,7 +65,7 @@ static __device__ inline double percuda_powi_d(double x, int n) {
     while (m) { if (m & 1) r *= x; x *= x; m >>= 1; }
     return n < 0 ? 1.0 / r : r;
 }
-static __device__ inline int percuda_abs_i(int x) { return x < 0 ? -x : x; }
+static __device__ inline int percuda_abs_i(int x) { return x < 0 ? percuda_neg(x) : x; }
 /* random(): a counter-based generator; PerCUDA::Runtime::random_* is the same */
 static __device__ inline unsigned int percuda_mix(unsigned int x) {    /* triple32 (Chris Wellons) */
     x ^= x >> 17; x *= 0xed5ad4bbu; x ^= x >> 11; x *= 0xac4c1b51u; x ^= x >> 15; x *= 0x31848babu; x ^= x >> 14;
@@ -191,8 +215,8 @@ sub _stmt ($self, $s, $level) {
             . $self->_cast('i', $s->{from}) . ";\n"
             . "${i1}int $hi = "
             . $self->_cast('i', $s->{to}) . ";\n"
-            . "${i1}for (int $it = $lo; $it <= $hi; $it++) {\n"
-            . "${i2}$CTYPE{$s->{sym}{type}} $s->{sym}{cname} = $it;\n" . "$i2"
+            . "${i1}for (long long $it = $lo; $it <= $hi; $it++) {\n"    # 64 bits: A .. 2147483647 ends
+            . "${i2}$CTYPE{$s->{sym}{type}} $s->{sym}{cname} = (int)$it;\n" . "$i2"
             . $self->_block($s->{body}, $level + 2) . "\n"
             . "$i1}\n$ind}\n";
     }
@@ -203,14 +227,23 @@ sub _stmt ($self, $s, $level) {
 }
 
 sub _cast ($self, $type, $e) {
-    my $c = $self->_expr($e);
-    return $self->{an}->type_of($e) eq $type ? $c : "(($CTYPE{$type})($c))";
+    my $c    = $self->_expr($e);
+    my $from = $self->{an}->type_of($e);
+    return $c if $from eq $type;
+    return "percuda_f2i($c)" if $type eq 'i';    # saturating, nan as 0 (a C cast is undefined there)
+    return "(($CTYPE{$type})($c))";
 }
 
 sub _num ($self, $e) {
-    return sprintf('%d', $e->{value}) unless $e->{float};
+    if (!$e->{float}) {    # an int literal, also -2147483648 (whose positive part is no int)
+        return $e->{value} == -2147483648 ? '(-2147483647 - 1)' : sprintf('%d', $e->{value});
+    }
     my $double = $self->{an}->real eq 'd';
-    my $s      = sprintf($double ? '%.17g' : '%.9g', $e->{value});
+
+    # the literal as the precision rounds it: beyond its range inf, below it 0
+    my $value = $double ? $e->{value} : unpack('f', pack('f', $e->{value}));
+    return $double ? '__longlong_as_double(0x7ff0000000000000LL)' : '__int_as_float(0x7f800000)' if $value == 9**9**9;
+    my $s = sprintf($double ? '%.17g' : '%.9g', $value);
     $s .= '.0' unless $s =~ /[.e]/;
     return $double ? $s : "${s}f";
 }
@@ -221,12 +254,21 @@ sub _expr ($self, $e) {
     return $e->{sym}{cname} if $t eq 'var';
     return $self->_elem($e) if $t eq 'elem';
     if ($t eq 'un') {
-        return '(-' . $self->_expr($e->{e}) . ')' if $e->{op} eq '-';
+        if ($e->{op} eq '-') {
+            return 'percuda_neg(' . $self->_expr($e->{e}) . ')' if $self->{an}->type_of($e) eq 'i';
+            return '(-' . $self->_expr($e->{e}) . ')';
+        }
         return '(!' . $self->_expr($e->{e}) . ')' if $e->{op} eq '!';
         return '(~' . $self->_cast('i', $e->{e}) . ')';
     }
-    return "($e->{op}" . $self->_expr($e->{e}) . ')' if $t eq 'pre';
-    return '(' . $self->_expr($e->{e}) . "$e->{op})" if $t eq 'post';
+    if ($t eq 'pre' || $t eq 'post') {
+        my $var = $self->_expr($e->{e});
+        if ($self->{an}->type_of($e->{e}) eq 'i') {
+            my $d = $e->{op} eq '++' ? 1 : -1;
+            return ($t eq 'pre' ? 'percuda_inc' : 'percuda_postinc') . "(&($var), $d)";
+        }
+        return $t eq 'pre' ? "($e->{op}$var)" : "($var$e->{op})";
+    }
     if ($t eq 'cond') {
         my $type = $self->{an}->type_of($e);
         return
@@ -271,11 +313,28 @@ sub _assign ($self, $e) {
     my $lhs  = $self->_expr($e->{lhs});
     my $type = $self->{an}->type_of($e->{lhs});
     my $op   = $e->{op};
-    return "($lhs = " . $self->_cast($type, $e->{rhs}) . ')'                 if $op eq '=';
-    return "($lhs ? $lhs : ($lhs = " . $self->_cast($type, $e->{rhs}) . '))' if $op eq '||=';
-    return "($lhs ? ($lhs = " . $self->_cast($type, $e->{rhs}) . ") : $lhs)" if $op eq '&&=';
+    return "($lhs = " . $self->_cast($type, $e->{rhs}) . ')' if $op eq '=';
+    if ($op eq '||=' || $op eq '&&=') {
+        my $ref  = 'percuda_ref' . $self->{an}->new_id;
+        my $rhs  = $self->_cast($type, $e->{rhs});
+        my $body = $op eq '||=' ? "$ref ? $ref : ($ref = $rhs)" : "$ref ? ($ref = $rhs) : $ref";
+        return "([&]($CTYPE{$type} &$ref) { return $body; }($lhs))" unless _pure_place($e->{lhs});
+        return $op eq '||=' ? "($lhs ? $lhs : ($lhs = $rhs))" : "($lhs ? ($lhs = $rhs) : $lhs)";
+    }
     my $bin = { t => 'bin', op => ($op =~ s/=\z//r), l => $e->{lhs}, r => $e->{rhs} };
+    if (!_pure_place($e->{lhs})) {    # $a->[$i++] += 1 evaluates its index once
+        my $ref = 'percuda_ref' . $self->{an}->new_id;
+        my $var = { t => 'var', sym => { cname => $ref, type => $type } };
+        $bin->{l} = $var;
+        return "([&]($CTYPE{$type} &$ref) { return $ref = " . $self->_cast($type, $bin) . "; }($lhs))";
+    }
     return "($lhs = " . $self->_cast($type, $bin) . ')';
+}
+
+# An element whose indices have no side effects (it can be evaluated twice).
+sub _pure_place ($e) {
+    return 1 unless $e->{t} eq 'elem';
+    return !grep { !is_pure($_) } @{ $e->{idx} };
 }
 
 sub _call ($self, $e) {
@@ -315,7 +374,13 @@ sub _bin ($self, $e) {
         if ($self->{an}->type_of($l) eq 'i' && $self->{an}->type_of($r) eq 'i') {
             return 'percuda_mod_i(' . $self->_expr($l) . ', ' . $self->_expr($r) . ')';
         }
-        return '((int)percuda_mod((long long)(' . $self->_expr($l) . '), (long long)(' . $self->_expr($r) . ')))';
+        my @ops = map {
+            $self->{an}->type_of($_) eq 'i'
+                ? '(long long)(' . $self->_expr($_) . ')'
+                : 'percuda_f2ll('
+                . $self->_expr($_) . ')'
+        } $l, $r;
+        return "((int)percuda_mod($ops[0], $ops[1]))";
     }
     if ($op eq '**') {
         if ($self->{an}->type_of($r) eq 'i') {    # repeated multiplication, identical on both engines
@@ -324,7 +389,13 @@ sub _bin ($self, $e) {
         my $fn = $self->{portable} ? "percuda_pow_$type" : $type eq 'f' ? 'powf' : 'pow';
         return "$fn(" . $self->_cast($type, $l) . ', ' . $self->_cast($type, $r) . ')';
     }
-    if ($op eq '&' || $op eq '|' || $op eq '^' || $op eq '<<' || $op eq '>>') {
+    if ($op eq '<<' || $op eq '>>') {
+        return
+              ($op eq '<<' ? 'percuda_shl(' : 'percuda_shr(')
+            . $self->_cast('i', $l) . ', '
+            . $self->_cast('i', $r) . ')';
+    }
+    if ($op eq '&' || $op eq '|' || $op eq '^') {
         return '(' . $self->_cast('i', $l) . " $op " . $self->_cast('i', $r) . ')';
     }
     if (($op eq '||' || $op eq '&&') && is_pure($e)) {
@@ -332,6 +403,10 @@ sub _bin ($self, $e) {
         # Perl returns the deciding operand, not a boolean
         my ($lc, $lt, $rt) = ($self->_expr($l), $self->_cast($type, $l), $self->_cast($type, $r));
         return $op eq '||' ? "($lc ? $lt : $rt)" : "($lc ? $rt : $lt)";
+    }
+    if ($type eq 'i' && ($op eq '+' || $op eq '-' || $op eq '*')) {
+        my $fn = { '+' => 'percuda_add', '-' => 'percuda_sub', '*' => 'percuda_mul' }->{$op};
+        return "$fn(" . $self->_expr($l) . ', ' . $self->_expr($r) . ')';
     }
     return '(' . $self->_expr($l) . " $op " . $self->_expr($r) . ')';
 }

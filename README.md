@@ -187,13 +187,21 @@ Framework for Perl" (Fukumoto and Ishiura, IEICE Technical Report, 2014) and
     reverse of `$ndarray->dims`: `$a->[$i][$j]` in a kernel is
     `$ndarray->at($j, $i)`. The GPU engine copies ndarrays without any
     per-element conversion, which makes it many times faster than nested arrays
-    (see ["PERFORMANCE"](#performance)); an input ndarray of another type is converted. A
-    returned ndarray is reshaped and filled in place, fastest when it has the
+    (see ["PERFORMANCE"](#performance)); an input ndarray of another type is converted as a
+    nested array would be (a `float` or `double` ndarray for an `int` argument
+    keeps the low 32 bits of each value). A
+    returned ndarray is filled in place, fastest when it has the
     type of its argument (`long`, `float` or `double` for `int`, `float` or
     `double`); one of another type receives the values converted to its own
-    type. An empty one takes the shape of the grid. The perl engine
+    type, and a view (a `slice` or `xchg`) writes through to its parent. An
+    empty one takes the shape of the grid. Bad values are not supported: an
+    ndarray holding one makes `run` croak. The perl engine
     accepts ndarrays too, but unpacks them into nested arrays. PDL is never
     loaded by PerCUDA itself.
+
+    Nested arrays must be rectangular: rows of different lengths, or a different
+    number of dimensions than the kernel uses, make `run` croak on both engines.
+    An array without elements (`[]`, `[[], []]`) counts as empty.
 
 - `$runner->array($nested_or_ndarray, type => $type)`
 - `$runner->array(type => $type, dims => \@dims)`
@@ -517,6 +525,15 @@ Local variables are typed by inference: a variable is an int unless a float
 value is ever assigned to it. `/` always divides as floating point, as in
 Perl.
 
+Integer literals are 32-bit integers: from 2\*\*31 to 2\*\*32 - 1 (e.g. `0xFFFFFFFF`
+for a hash constant) they wrap around to negative values, and larger ones are
+an error. This holds even where the literal is used as a float: `$x / 2147483648`
+divides by -2147483648, flipping the sign. Write `2147483648.0` (a decimal
+point or an exponent makes a float literal) to get the number itself.
+A leading zero means octal, as in Perl. Chained comparisons
+(`$a < $b < $c`, which Perl evaluates as `$a < $b && $b < $c`) are
+rejected; join them with `&&`.
+
 # DIFFERENCES BETWEEN ENGINES
 
 The perl engine runs Perl code generated from the same kernel and follows the
@@ -526,12 +543,20 @@ GPU semantics where Perl would differ:
 rounded to single precision after every operation. The GPU code is compiled
 without fused multiply-add, so floating point results match exactly in both
 precisions.
-- Integers wrap around at 32 bits.
+- Integers wrap around at 32 bits, on the GPU too: the CUDA code avoids
+C++'s undefined signed overflow, which the compiler could otherwise exploit.
 - Division by zero gives inf, -inf or nan, and modulus by zero gives 0.
 - Comparisons and `!` yield 0 or 1.
-- Bit operations work on 32-bit signed integers.
-- Values are converted like C casts: `int` data is truncated and `float`
-data is rounded to single precision, including the arrays passed to `run`.
+- Bit operations work on 32-bit signed integers. Shift amounts outside 0
+to 31 shift every bit out: `<<` gives 0, and `>>` gives 0, or -1
+for a negative value.
+- Values are converted like C casts as the GPU performs them: in a
+kernel, a float converted to int is truncated and saturated at the int range,
+nan giving 0; an int compared with a float is converted to float first.
+- The arrays and scalars passed to `run` are converted as the GPU
+stores them: `int` values keep their low 32 bits (nan and -inf give 0, inf
+-1), `float` values are rounded to single precision, and values that are not
+numbers (undef, strings) give 0.
 - Empty arrays are filled with zeros, and only the arrays in `returns` (by
 default, every array the kernel writes) are changed for the caller (other
 arrays are copied first when needed).
@@ -542,7 +567,10 @@ the operations above only, so results are bit for bit identical. Otherwise the
 GPU uses CUDA's functions (`expf` relies on a hardware approximation that
 cannot be reproduced elsewhere), and perl its own, about 1 ulp apart.
 
-With `mode => 'fast'`, the first two are skipped.
+With `mode => 'fast'`, the perl engine skips the single precision
+rounding, the 32-bit wrap and the saturating float to int conversions (the
+GPU always saturates), so nan, inf and out of range values convert differently
+there; loop bounds of `foreach` and `check` indices are still saturated.
 
 Remaining differences:
 

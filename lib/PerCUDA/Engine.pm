@@ -4,9 +4,9 @@ use List::Util   ();
 use Carp         ();
 use Scalar::Util qw(blessed refaddr);
 use PerCUDA::Array;
-use PerCUDA::Data qw(shape is_ndarray type_name);
+use PerCUDA::Data qw(shape is_ndarray type_name convert_array check_ndarray);
 
-our @CARP_NOT = qw(PerCUDA PerCUDA::Runtime);
+our @CARP_NOT = qw(PerCUDA PerCUDA::Runtime PerCUDA::Data PerCUDA::Array);
 
 # Base class of the engines. Both engines share the calling convention of
 # run: one value per argument, empty arrays take the shape of the size
@@ -53,6 +53,38 @@ sub out_of_range ($name, $line, $thread, $axis, $index, $size) {
             . " (thread $where)");
 }
 
+# Runs $code; an error is raised again as a PerCUDA error (see rethrow), so
+# that what comes from CUDA::DriverAPI (error objects and messages) reads and
+# points like every other error: at the caller of the public method. $what,
+# when given, names the argument it belongs to. Keeps the context of the call.
+sub attempt ($what, $code) {
+    my $want = wantarray;
+    my @result;
+    my $ok = eval {
+        if   ($want) { @result    = $code->() }
+        else         { $result[0] = $code->() }
+        1;
+    };
+    my $error = $@;
+    rethrow($error, $what) unless $ok;
+    return $want ? @result : $result[0];
+}
+
+sub guard ($code) { return attempt(undef, $code) }
+
+# Raises $error (anything caught) as a PerCUDA error without the location it
+# carries; $what, when given, names the argument it belongs to.
+sub rethrow ($error, $what = undef) {
+    my $message = blessed $error && $error->can('message') ? $error->message : "$error";
+    $message =~ s/ at \S+ line \d+\.?\s*\z//;
+    $message =~ s/\s+\z//;
+    if ($message !~ /\APerCUDA:/) {
+        $message = "$what: $message" if defined $what;
+        $message = "PerCUDA: $message";
+    }
+    Carp::croak($message);
+}
+
 sub is_device_array ($value) { return blessed $value && $value->isa('PerCUDA::Array') }
 
 # Arguments of PerCUDA->array: a nested array or ndarray, or dims for zeros.
@@ -61,10 +93,13 @@ sub array_shape ($self, $data, $dims) {
     if (defined $data) {
         my $rank = 0;
         if (is_ndarray($data)) {
+            check_ndarray($data, 'the ndarray');
             $rank = $data->ndims;
         }
         else {
-            for (my $node = $data; ref $node eq 'ARRAY' && $rank < 3; $node = $node->[0]) { $rank++ }
+            my $node = $data;
+            for (; ref $node eq 'ARRAY' && $rank < 3; $node = $node->[0]) { $rank++ }
+            Carp::croak('PerCUDA: a nested array can have at most 3 dimensions') if ref $node eq 'ARRAY';
         }
         my $dims = $rank >= 1 && $rank <= 3 ? shape($data, $rank) : [];
         Carp::croak('PerCUDA: array needs a non-empty array reference or ndarray of 1 to 3 dimensions')
@@ -155,7 +190,11 @@ sub layout ($self, $values) {
             my $ndarray = ref $value ne 'ARRAY' && is_ndarray($value);
             Carp::croak("PerCUDA: argument '$arg->{name}' must be an array reference or a PDL ndarray")
                 unless $ndarray || ref $value eq 'ARRAY';
-            my $empty = $ndarray ? $value->nelem == 0 : !@$value;
+            my $empty = $ndarray ? $value->nelem == 0 : !_non_empty($value, $arg->{rank});
+            if ($empty && !$ndarray && @$value) {    # [[], [1]] is ragged, not empty
+                attempt("argument '$arg->{name}'", sub { convert_array($value, $arg->{rank}, 'i') });
+            }
+            check_ndarray($value, "ndarray '$arg->{name}'") if $ndarray && !$empty;
             my $dims;
             if (!$empty) {
                 Carp::croak("PerCUDA: ndarray '$arg->{name}' must have $arg->{rank} dimensions")
