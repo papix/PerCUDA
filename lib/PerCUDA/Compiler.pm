@@ -14,7 +14,7 @@ sub new ($class, %args) {
     my $context = $args{context} // Carp::croak("context is required");
     my $self    = bless {
         context   => $context,
-        cache_dir => $args{cache_dir} // $ENV{PERCUDA_CACHE_DIR} // default_cache_dir(),
+        cache_dir => _set($args{cache_dir}) // _set($ENV{PERCUDA_CACHE_DIR}) // default_cache_dir(),
 
         # no fused multiply-add, so that every operation rounds like the perl engine
         options => ['--fmad=false'],
@@ -23,10 +23,14 @@ sub new ($class, %args) {
     return $self;
 }
 
+# $XDG_CACHE_HOME/percuda, else ~/.cache/percuda (an empty variable is unset).
 sub default_cache_dir () {
-    my $base = $ENV{XDG_CACHE_HOME} // File::Spec->catdir($ENV{HOME} // File::Spec->tmpdir, '.cache');
+    my $base = _set($ENV{XDG_CACHE_HOME}) // File::Spec->catdir(_set($ENV{HOME}) // File::Spec->tmpdir, '.cache');
     return File::Spec->catdir($base, 'percuda');
 }
+
+# The value, or undef when it is undefined or empty.
+sub _set ($value) { return defined $value && length $value ? $value : undef }
 
 sub cache_path ($self, $source) {
     my $key = md5_hex(join "\0", $source, $self->{device}, @{ $self->{options} }, $CUDA::DriverAPI::VERSION);

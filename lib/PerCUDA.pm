@@ -665,9 +665,10 @@ the first in its order; the contents of the arrays in C<returns> are then
 unspecified. Checking slows kernels down (about 3 times for a stencil on the
 GPU, 4 times on the perl engine) and costs nothing when off.
 
-=item C<cache_dir>: directory of compiled kernels (C<$ENV{PERCUDA_CACHE_DIR}>,
-default C<~/.cache/percuda>). A broken entry is compiled again on the first
-run.
+=item C<cache_dir>: directory of compiled kernels. When omitted (or empty),
+C<$ENV{PERCUDA_CACHE_DIR}> if set, otherwise C<$ENV{XDG_CACHE_HOME}/percuda>
+if set, otherwise C<~/.cache/percuda>; an empty variable counts as unset. A
+broken entry is compiled again on the first run.
 
 =item C<device>: CUDA device ordinal (default 0). Runners on the same device
 share one CUDA context.
