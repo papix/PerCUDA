@@ -49,7 +49,7 @@ usual names, and gitleaks catches the rest. A false positive goes into
 `.gitleaksignore`, not around the hook.
 
 `author/check-english.pl` finds Japanese text in files and (with `--commits`)
-commit messages; `author/lint.sh` and the pre-commit hook run it.
+commit messages; `author/lint.sh` runs both, and the pre-commit hook checks staged files.
 `xt/release-content.t`, run by `minil test --release` and `minil release` in
 the build directory, checks what would be uploaded: only the usual files, no
 credentials or agent instructions, no Japanese text, and no secrets
