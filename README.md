@@ -1,6 +1,6 @@
 # NAME
 
-PerCUDA - GPGPU framework for Perl: write CUDA kernels in Perl
+PerCUDA - Write GPU kernels in Perl and run them with CUDA or in pure Perl
 
 # SYNOPSIS
 

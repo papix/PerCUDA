@@ -1,5 +1,5 @@
 {
-   "abstract" : "GPGPU framework for Perl: write CUDA kernels in Perl",
+   "abstract" : "Write GPU kernels in Perl and run them with CUDA or in pure Perl",
    "author" : [
       "papix <mail@papix.net>"
    ],
