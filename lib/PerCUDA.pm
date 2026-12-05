@@ -307,6 +307,7 @@ sub import ($class, @tags) {
 # Options of the caller's :GPU subs and of array(), decided at run time:
 # PerCUDA::configure(engine => $engine, precision => 'double').
 sub configure (@options) {
+    local $@;    # loading modules must not clobber the caller's $@
     require PerCUDA::Kernel;
     return PerCUDA::Kernel->configure(scalar caller, _function_args(@options));
 }

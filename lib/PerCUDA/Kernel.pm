@@ -255,8 +255,10 @@ sub _install ($pkg, $cv, $attribute) {
 # PerCUDA::configure: the options (a PerCUDA::Context) of the :GPU subs of
 # $package, and of PerCUDA::array called from it.
 sub configure ($class, $package, @options) {
+    local $@;    # loading modules and building the context must not clobber the caller's $@
     require PerCUDA::Context;
-    if (@options == 1 && ref $options[0] && eval { $options[0]->isa('PerCUDA::Context') }) {
+    if (@options == 1 && ref $options[0] && Scalar::Util::blessed($options[0]) && $options[0]->isa('PerCUDA::Context'))
+    {
         return $CONFIG{$package} = $options[0];
     }
     my %options = @options == 1 && ref $options[0] eq 'HASH' ? %{ $options[0] } : ();

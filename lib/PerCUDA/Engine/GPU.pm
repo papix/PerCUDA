@@ -55,6 +55,7 @@ sub name ($self) { return 'gpu' }
 my (%CONTEXT, %UNAVAILABLE);
 
 sub context_available ($class, $device = 0) {
+    local $@;    # the caller's $@ is not ours to clobber
     return $CONTEXT{$device} //= eval {
         require CUDA::DriverAPI;
         die "this CUDA::DriverAPI ($CUDA::DriverAPI::VERSION) is older than its object API; update it\n"
