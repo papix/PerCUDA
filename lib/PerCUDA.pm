@@ -768,7 +768,8 @@ own, which can differ by about 1 ulp per call.
 
 =item C<exact>: identical results, including those functions: both engines
 compute them with PerCUDA's own implementation (L<PerCUDA::Math>), accurate to
-a few ulp. Kernels using them run slower on the GPU (about 1.4 times in single
+about 1 to 3 ulp (more for C<**> with large results; see L<PerCUDA::Math>).
+Kernels using them run slower on the GPU (about 1.4 times in single
 and 2.7 times in double precision for a kernel made of little else).
 
 =back
@@ -1189,7 +1190,8 @@ precision. It is a counter-based generator: the same arguments always give
 the same number, so pass what makes each draw distinct, e.g.
 C<random($seed, $i, $j, $step)>. It uses 32-bit integer arithmetic only (a
 chain of Chris Wellons' triple32 hash), so both engines give the same numbers
-in every mode. It is meant for simulations, not for cryptography.
+in every mode. A float argument is converted to an int as on the GPU
+(truncated, saturated at the int range, nan as 0) on both engines. It is meant for simulations, not for cryptography.
 
 =back
 

@@ -387,8 +387,9 @@ sub _expr ($self, $e) {
         return $self->_cast('i', $e->{args}[0])                                 if $e->{name} eq 'int';
         return $self->_round($type, 'abs(' . $self->_expr($e->{args}[0]) . ')') if $e->{name} eq 'abs';    # abs(INT_MIN)
         my $name = $e->{name};
-        if ($name eq 'random') {    # integer arithmetic only: identical in every mode
-            return "PerCUDA::Runtime::random_$type(" . join(', ', map { $self->_cast('i', $_) } @{ $e->{args} }) . ')';
+        if ($name eq 'random') {    # integer arithmetic only; a float argument saturates as on the GPU in every mode
+            return
+                "PerCUDA::Runtime::random_$type(" . join(', ', map { $self->_cast('i', $_, 1) } @{ $e->{args} }) . ')';
         }
         my $args = join ', ', map { $self->_cast($type, $_) } @{ $e->{args} };
         return "PerCUDA::Math::${name}_$type($args)"

@@ -126,7 +126,8 @@ Framework for Perl" (Fukumoto and Ishiura, IEICE Technical Report, 2014) and
         own, which can differ by about 1 ulp per call.
         - `exact`: identical results, including those functions: both engines
         compute them with PerCUDA's own implementation ([PerCUDA::Math](https://metacpan.org/pod/PerCUDA%3A%3AMath)), accurate to
-        a few ulp. Kernels using them run slower on the GPU (about 1.4 times in single
+        about 1 to 3 ulp (more for `**` with large results; see [PerCUDA::Math](https://metacpan.org/pod/PerCUDA%3A%3AMath)).
+        Kernels using them run slower on the GPU (about 1.4 times in single
         and 2.7 times in double precision for a kernel made of little else).
     - `perl_processes`: number of processes for the perl engine, or `max` for
     one per CPU the process may use (default 1); on Linux, `max` follows the
@@ -520,7 +521,8 @@ precision. It is a counter-based generator: the same arguments always give
 the same number, so pass what makes each draw distinct, e.g.
 `random($seed, $i, $j, $step)`. It uses 32-bit integer arithmetic only (a
 chain of Chris Wellons' triple32 hash), so both engines give the same numbers
-in every mode. It is meant for simulations, not for cryptography.
+in every mode. A float argument is converted to an int as on the GPU
+(truncated, saturated at the int range, nan as 0) on both engines. It is meant for simulations, not for cryptography.
 
 Local variables are typed by inference: a variable is an int unless a float
 value is ever assigned to it. `/` always divides as floating point, as in
