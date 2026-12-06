@@ -33,6 +33,15 @@ sub get ($self, %args) {
                     . ' ndarray, not a '
                     . $into->type . ' one)')
                 unless ndarray_has_type($into, $self->{type});
+
+            # only an empty ndarray is reshaped: reshaping a view would detach
+            # it from its parent, and the contents would be lost silently
+            my @have = reverse $into->dims;
+            Carp::croak('PerCUDA: into must have the dims of the array ['
+                    . join(', ', @{ $self->{dims} })
+                    . '] or be empty, not ['
+                    . join(', ', @have) . ']')
+                if $into->nelem && join(',', @have) ne join(',', @{ $self->{dims} });
         }
         else {
             Carp::croak('PerCUDA: into must be a nested array reference or an ndarray of the matching type')
@@ -143,7 +152,8 @@ use it) or C<PerCUDA::array>.
 
 Copies the contents back to Perl, as a new nested array or into the given
 nested array or ndarray. An ndarray must have the matching type (C<long> for
-C<int>, C<float>, C<double>), or C<get> dies; a view (a slice, a transposed
+C<int>, C<float>, C<double>) and either the array's dims or no elements (an
+empty ndarray is reshaped), or C<get> dies; a view (a slice, a transposed
 ndarray) is filled in place, so its parent changes.
 
 =item C<< $array->set($nested_or_ndarray) >>

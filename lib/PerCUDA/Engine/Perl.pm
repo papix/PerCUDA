@@ -195,7 +195,8 @@ sub _run_parallel ($self, $call, $layout, $results) {
                 # exits would run the parent's END blocks in the worker (not
                 # local: the worker never returns to the caller's code)
                 ## no critic (RequireLocalizedPunctuationVars)
-                $SIG{$_} = 'DEFAULT' for grep { ref $SIG{$_} eq 'CODE' && !/\A__/ } keys %SIG;
+                $SIG{$_} = 'DEFAULT'
+                    for grep { !/\A__/ && defined $SIG{$_} && $SIG{$_} !~ /\A(?:|DEFAULT|IGNORE)\z/ } keys %SIG;
                 $SIG{__DIE__} = undef;
                 ## use critic
                 @mine     = (shift @half);
