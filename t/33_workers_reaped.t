@@ -55,4 +55,19 @@ is children_left(), -1, 'the other workers were waited for';
 is $runner->run(\@in, []), [ map { $_ * 2 } @in ], 'the runner still works afterwards';
 is children_left(),        -1,                     'without leaving workers';
 
+# waiting for the workers leaves the caller's $? alone
+system $^X, '-e', 'exit 3';
+$runner->run(\@in, []);
+is $? >> 8, 3, "run keeps the caller's \$?";
+
+# a worker runs none of the caller's signal handlers
+{
+    my $parent = $$;
+    pipe(my $reader, my $writer) or die "pipe: $!";
+    local $SIG{CHLD} = sub { syswrite $writer, "x" if $$ != $parent };
+    is $runner->run(\@in, []), [ map { $_ * 2 } @in ], 'with a CHLD handler';
+    close $writer;
+    is scalar(() = <$reader>), 0, 'the handler never ran in a worker';
+}
+
 done_testing;

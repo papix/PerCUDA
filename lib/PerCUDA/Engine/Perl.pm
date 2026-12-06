@@ -152,6 +152,7 @@ sub run ($self, @values) {
 # element. Rows are dealt out in turn, which balances uneven rows (e.g. the
 # Mandelbrot set). Returns false when the kernel has to run in this process.
 sub _run_parallel ($self, $call, $layout, $results) {
+    local $?;    # waiting for the workers must not change the caller's $? (e.g. in END)
     my $size_x = $layout->{grid}[0];
     my $jobs   = $self->{processes} // 1;
     $jobs = $size_x if $jobs > $size_x;
@@ -189,6 +190,14 @@ sub _run_parallel ($self, $call, $layout, $results) {
                 push @children, $pid;
             }
             else {
+
+                # a worker runs none of the caller's handlers: a handler that
+                # exits would run the parent's END blocks in the worker (not
+                # local: the worker never returns to the caller's code)
+                ## no critic (RequireLocalizedPunctuationVars)
+                $SIG{$_} = 'DEFAULT' for grep { ref $SIG{$_} eq 'CODE' && !/\A__/ } keys %SIG;
+                $SIG{__DIE__} = undef;
+                ## use critic
                 @mine     = (shift @half);
                 @todo     = @half;
                 @children = ();
@@ -271,6 +280,7 @@ sub _run_parallel ($self, $call, $layout, $results) {
 # must not run (they could exit through END blocks). Workers that those
 # started find their pipe closed when they write and die of SIGPIPE.
 sub _reap (@pids) {
+    local $?;
     kill 'KILL', @pids;
     waitpid $_, 0 for @pids;
     return;
