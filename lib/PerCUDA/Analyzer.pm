@@ -9,6 +9,10 @@ use List::Util    qw(max);
 use Scalar::Util  qw(refaddr);
 use PerCUDA::Data qw(type_code);
 
+# expressions are walked recursively, and a long sum (a + b + c ...) is
+# already deeper than perl's recursion warning
+no warnings 'recursion';
+
 # Semantic analysis of a kernel AST (PerCUDA::Parser): decides whether each
 # argument is an array or a scalar, resolves variables to symbols and infers
 # the type of every local. The code generators (PerCUDA::CodeGen::CUDA and
@@ -565,6 +569,24 @@ sub _analyze_writes ($self) {
             $own_rows = 0 if $target && $target->{t} eq 'elem' && !$is_thread_var->($target->{idx}[0], 0);
         }
     );
+
+    # An array that is written must also be read only through the thread's own
+    # row: reading a row that another thread writes depends on the order of the
+    # threads, which processes do not keep.
+    my %stored;
+    walk(
+        $self->{ast},
+        sub ($n) {
+            my $target = $n->{t} eq 'assign' ? $n->{lhs} : ($n->{t} eq 'pre' || $n->{t} eq 'post') ? $n->{e} : undef;
+            $stored{ $target->{name} } = 1 if $target && $target->{t} eq 'elem';
+        }
+    );
+    walk(
+        $self->{ast},
+        sub ($n) {
+            $own_rows = 0 if $n->{t} eq 'elem' && $stored{ $n->{name} } && !$is_thread_var->($n->{idx}[0], 0);
+        }
+    );
     $self->{writes_own_rows} = $own_rows ? 1 : 0;
 
     # Top-level stores reached by every thread: no return before them.
@@ -589,7 +611,9 @@ sub _analyze_writes ($self) {
 # of each array are passed by value:
 #
 #   percuda_kernel(<arrays and scalars in declaration order>,
-#                  size_x [, size_y [, size_z]], <inner dims of each array>)
+#                  size_x [, size_y [, size_z]],
+#                  offset_x [, offset_y] (all axes but the last),
+#                  <inner dims of each array>)
 
 #
 # With $check (check => 1), the outermost dimension of each array follows
@@ -604,6 +628,13 @@ sub kernel_params ($self, $check = 0) {
     }
     for my $d (0 .. $self->{dim} - 1) {
         push @params, { kind => 'size', axis => $d, type => 'i', name => "size_$AXES[$d]" };
+    }
+
+    # Block offsets of the axes on CUDA's y and z (all but the last Perl axis):
+    # gridDim.y and gridDim.z are limited to 65535, so Engine::GPU may launch
+    # a large grid in several chunks.
+    for my $d (0 .. $self->{dim} - 2) {
+        push @params, { kind => 'offset', axis => $d, type => 'i', name => "offset_$AXES[$d]" };
     }
     for my $i (0 .. $#{ $self->{args} }) {
         my $arg = $self->{args}[$i];

@@ -4,8 +4,9 @@ Every script takes the engine (`gpu` or `perl`; omitted means the GPU when
 available) as its first argument; all but `matmul.pl` also take a problem
 size. The research computations check their result against a known answer
 and print `check: ok`. The defaults suit a GPU; pass smaller sizes to the
-perl engine. Times below are from a GeForce RTX 4070 SUPER with the default
-arguments.
+perl engine, but not too small for the check (`ising.pl` needs about 64 x 64
+and 400 sweeps: `perl eg/ising.pl perl 64 400`).
+Times below are from a GeForce RTX 4070 SUPER with the default arguments.
 
 ## Research computations
 

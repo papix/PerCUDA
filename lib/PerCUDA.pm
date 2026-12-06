@@ -768,7 +768,8 @@ own, which can differ by about 1 ulp per call.
 
 =item C<exact>: identical results, including those functions: both engines
 compute them with PerCUDA's own implementation (L<PerCUDA::Math>), accurate to
-a few ulp. Kernels using them run slower on the GPU (about 1.4 times in single
+about 1 to 3 ulp (more for C<**> with large results; see L<PerCUDA::Math>).
+Kernels using them run slower on the GPU (about 1.4 times in single
 and 2.7 times in double precision for a kernel made of little else).
 
 =back
@@ -779,8 +780,10 @@ CPUs the process may run on (as set by C<taskset>) and a container's CPU
 limit. The rows of the grid (the first value of
 C<thread_index()>) are dealt out to forked processes, which send back their
 rows of the arrays in C<returns>; results are the same as with one process. Only
-kernels whose stores all use that value, unchanged, as the first index are
-split; others run in one process. Forking and sending the rows back take
+kernels whose stores all use that value, unchanged, as the first index, and
+that read the arrays they write only at that index, are split; others run in
+one process, as does every kernel on a system without a real C<fork>
+(Windows). Forking and sending the rows back take
 time, so quick kernels, and kernels that do little per element of large
 arrays, run slower than in one process.
 
@@ -1068,8 +1071,9 @@ C<strict>.
 In both forms, the sub is not sent to the GPU as a whole: its body is a
 kernel, run once per element of the grid, in the kernel language (see
 L</KERNEL LANGUAGE>). It is read from the source file (when it is passed to
-C<new> or a C<:GPU> sub is compiled), so it must be in a file (not
-C<perl -e> or a string C<eval>; see L</STRING KERNELS>); it never runs as
+C<new> or a C<:GPU> sub is compiled), so it must be in a real file: a sub
+declared in C<perl -e> or a string C<eval> cannot be a kernel (see
+L</STRING KERNELS>). It never runs as
 Perl, so it cannot see variables outside the sub (pass them as arguments, or
 use constants). C<use PerCUDA> enables the C<:GPU> attribute in the calling
 package and imports C<thread_index> and C<grid_size> into it, so that the
@@ -1163,7 +1167,9 @@ or the same name in both declarations, is an error); the last one runs along CUD
 
 =item * Scalars declared with C<my>, scalar and array arguments
 (C<< $a->[$i]->[$j] >> or C<< $a->[$i][$j] >>, up to 3 dimensions). Kernels
-cannot declare arrays, hashes or strings.
+cannot declare arrays, hashes or strings. A scalar argument is a copy for each
+thread, as on the GPU: assigning to it changes neither the caller's value nor
+what other threads see.
 
 =item * Operators: C<+ - * / % **>, C<++ -->,
 C<& | ^ ~ << E<gt>E<gt>>, C<&& || ! and or not>, C<< == != < > <= >= >>,
@@ -1188,7 +1194,8 @@ precision. It is a counter-based generator: the same arguments always give
 the same number, so pass what makes each draw distinct, e.g.
 C<random($seed, $i, $j, $step)>. It uses 32-bit integer arithmetic only (a
 chain of Chris Wellons' triple32 hash), so both engines give the same numbers
-in every mode. It is meant for simulations, not for cryptography.
+in every mode. A float argument is converted to an int as on the GPU
+(truncated, saturated at the int range, nan as 0) on both engines. It is meant for simulations, not for cryptography.
 
 =back
 
@@ -1266,6 +1273,9 @@ writes. Use C<check> while developing a kernel.
 
 =item * Perl keeps integral values as integers, so it loses the sign of a
 negative zero (C<0.0 * -1>), and dividing by it gives inf instead of -inf.
+A product with a zero factor (C<0 * -$x>) and C<**> with a negative base
+whose result is too small for a float can also give C<+0.0> where the GPU
+gives C<-0.0>.
 
 =back
 
@@ -1320,8 +1330,15 @@ Others:
 Perl 5.40 or later. The GPU engine needs L<CUDA::DriverAPI> with NVRTC (CUDA
 12.0 or later) and an NVIDIA GPU; without them, kernels run on the perl
 engine (C<< engine => 'gpu' >> croaks with the reason). CUDA::DriverAPI
-v0.0.1 or later is required (its object API, C<< CUDA::DriverAPI->device >>);
+v0.0.1 or later is required for the GPU engine (its object API,
+C<< CUDA::DriverAPI->device >>);
 older development versions are reported as such. L<PDL> is optional.
+
+The perl engine needs a perl with 64-bit integers (C<perl -V:ivsize> gives 8;
+PerCUDA dies when loaded on any other perl). Its exact match with the GPU also
+assumes that Perl numbers are doubles, as in a default build: on a perl built
+with C<-Duselongdouble> or C<-Dusequadmath>, its results may differ from the
+GPU in the last digits.
 
 =head1 VERSIONING
 

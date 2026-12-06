@@ -126,7 +126,8 @@ Framework for Perl" (Fukumoto and Ishiura, IEICE Technical Report, 2014) and
         own, which can differ by about 1 ulp per call.
         - `exact`: identical results, including those functions: both engines
         compute them with PerCUDA's own implementation ([PerCUDA::Math](https://metacpan.org/pod/PerCUDA%3A%3AMath)), accurate to
-        a few ulp. Kernels using them run slower on the GPU (about 1.4 times in single
+        about 1 to 3 ulp (more for `**` with large results; see [PerCUDA::Math](https://metacpan.org/pod/PerCUDA%3A%3AMath)).
+        Kernels using them run slower on the GPU (about 1.4 times in single
         and 2.7 times in double precision for a kernel made of little else).
     - `perl_processes`: number of processes for the perl engine, or `max` for
     one per CPU the process may use (default 1); on Linux, `max` follows the
@@ -134,8 +135,10 @@ Framework for Perl" (Fukumoto and Ishiura, IEICE Technical Report, 2014) and
     limit. The rows of the grid (the first value of
     `thread_index()`) are dealt out to forked processes, which send back their
     rows of the arrays in `returns`; results are the same as with one process. Only
-    kernels whose stores all use that value, unchanged, as the first index are
-    split; others run in one process. Forking and sending the rows back take
+    kernels whose stores all use that value, unchanged, as the first index, and
+    that read the arrays they write only at that index, are split; others run in
+    one process, as does every kernel on a system without a real `fork`
+    (Windows). Forking and sending the rows back take
     time, so quick kernels, and kernels that do little per element of large
     arrays, run slower than in one process.
     - `check`: true to check every array index (default off). An index out
@@ -410,8 +413,9 @@ from `constant => { ... }` would need `our $NAME` to compile under
 In both forms, the sub is not sent to the GPU as a whole: its body is a
 kernel, run once per element of the grid, in the kernel language (see
 ["KERNEL LANGUAGE"](#kernel-language)). It is read from the source file (when it is passed to
-`new` or a `:GPU` sub is compiled), so it must be in a file (not
-`perl -e` or a string `eval`; see ["STRING KERNELS"](#string-kernels)); it never runs as
+`new` or a `:GPU` sub is compiled), so it must be in a real file: a sub
+declared in `perl -e` or a string `eval` cannot be a kernel (see
+["STRING KERNELS"](#string-kernels)). It never runs as
 Perl, so it cannot see variables outside the sub (pass them as arguments, or
 use constants). `use PerCUDA` enables the `:GPU` attribute in the calling
 package and imports `thread_index` and `grid_size` into it, so that the
@@ -499,7 +503,9 @@ or the same name in both declarations, is an error); the last one runs along CUD
 
 - Scalars declared with `my`, scalar and array arguments
 (`$a->[$i]->[$j]` or `$a->[$i][$j]`, up to 3 dimensions). Kernels
-cannot declare arrays, hashes or strings.
+cannot declare arrays, hashes or strings. A scalar argument is a copy for each
+thread, as on the GPU: assigning to it changes neither the caller's value nor
+what other threads see.
 - Operators: `+ - * / % **`, `++ --`,
 `& | ^ ~ << >>`, `&& || ! and or not`, `== != < > <= >=`,
 `?:` and assignment operators.
@@ -519,7 +525,8 @@ precision. It is a counter-based generator: the same arguments always give
 the same number, so pass what makes each draw distinct, e.g.
 `random($seed, $i, $j, $step)`. It uses 32-bit integer arithmetic only (a
 chain of Chris Wellons' triple32 hash), so both engines give the same numbers
-in every mode. It is meant for simulations, not for cryptography.
+in every mode. A float argument is converted to an int as on the GPU
+(truncated, saturated at the int range, nan as 0) on both engines. It is meant for simulations, not for cryptography.
 
 Local variables are typed by inference: a variable is an int unless a float
 value is ever assigned to it. `/` always divides as floating point, as in
@@ -580,6 +587,9 @@ reads 0 (or counts negative indices from the end) and grows the array on
 writes. Use `check` while developing a kernel.
 - Perl keeps integral values as integers, so it loses the sign of a
 negative zero (`0.0 * -1`), and dividing by it gives inf instead of -inf.
+A product with a zero factor (`0 * -$x`) and `**` with a negative base
+whose result is too small for a float can also give `+0.0` where the GPU
+gives `-0.0`.
 
 # PERFORMANCE
 
@@ -632,8 +642,15 @@ Others:
 Perl 5.40 or later. The GPU engine needs [CUDA::DriverAPI](https://metacpan.org/pod/CUDA%3A%3ADriverAPI) with NVRTC (CUDA
 12.0 or later) and an NVIDIA GPU; without them, kernels run on the perl
 engine (`engine => 'gpu'` croaks with the reason). CUDA::DriverAPI
-v0.0.1 or later is required (its object API, `CUDA::DriverAPI->device`);
+v0.0.1 or later is required for the GPU engine (its object API,
+`CUDA::DriverAPI->device`);
 older development versions are reported as such. [PDL](https://metacpan.org/pod/PDL) is optional.
+
+The perl engine needs a perl with 64-bit integers (`perl -V:ivsize` gives 8;
+PerCUDA dies when loaded on any other perl). Its exact match with the GPU also
+assumes that Perl numbers are doubles, as in a default build: on a perl built
+with `-Duselongdouble` or `-Dusequadmath`, its results may differ from the
+GPU in the last digits.
 
 # VERSIONING
 

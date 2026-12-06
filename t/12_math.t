@@ -109,6 +109,80 @@ subtest 'accuracy of the exact mode functions' => sub {
     cmp_ok $worst{$_}, '<=', 4, "$_ within 4 ulp (worst $worst{$_})" for sort keys %worst;
 };
 
+subtest 'C99 Annex F special cases of pow and atan2' => sub {
+    require PerCUDA::Math;
+    my $inf = 9**9**9;
+    my $nz  = $PerCUDA::Math::NZERO;
+    my $nan = $PerCUDA::Math::NAN;
+    my sub show ($v) {
+        return
+              $v != $v    ? 'nan'
+            : $v == $inf  ? '+inf'
+            : $v == -$inf ? '-inf'
+            : $v == 0     ? (PerCUDA::Math::signbit($v) ? '-0' : '+0')
+            :               $v;
+    }
+    my @pow = (
+
+        # x, y, expected
+        [ $nz,   3,    '-0' ],   [ $nz,   -3,    '-inf' ], [ 0,     3,     '+0' ],   [ 0,     -3,    '+inf' ],
+        [ $nz,   2,    '+0' ],   [ $nz,   -2,    '+inf' ], [ $nz,   0.5,   '+0' ],   [ $nz,   -0.5,  '+inf' ],
+        [ $nz,   $inf, '+0' ],   [ $nz,   -$inf, '+inf' ], [ 0,     -$inf, '+inf' ], [ $nz,    1e30, '+0' ],
+        [ -$inf,  3,   '-inf' ], [ -$inf,  2,    '+inf' ], [ -$inf,  0.5,  '+inf' ], [ -$inf,  2.5,  '+inf' ],
+        [ -$inf, -3,   '-0' ],   [ -$inf, -2,    '+0' ],   [ -$inf, -0.5,  '+0' ],   [ -$inf, -2.5,  '+0' ],
+        [ -$inf, $inf, '+inf' ], [ -$inf, -$inf, '+0' ],   [ $inf,  -2,    '+0' ],   [ $inf,   2.5,  '+inf' ],
+        [ -1,    $inf, 1 ],      [ -1,    -$inf, 1 ],      [ 1,     $inf,  1 ],      [ 1,     $nan,  1 ],
+        [ $nan,  0,    1 ],      [ $nz,   0,     1 ],      [ -$inf, 0,     1 ],      [ $nan,  2,     'nan' ],
+        [  2,    $nan, 'nan' ],  [ -2,    0.5,   'nan' ],  [ -0.5,  $inf,  '+0' ],   [ -0.5,  -$inf, '+inf' ],
+        [  2,    $inf, '+inf' ], [  2,    -$inf, '+0' ],   [  0.5,  $inf,  '+0' ],   [  0.5,  -$inf, '+inf' ],
+        [ -2,    $inf, '+inf' ], [ -2,    -3,    -0.125 ], [ -2,    3,     -8 ],
+    );
+    for my $type (qw(f d)) {
+        my $fn = \&{"PerCUDA::Math::pow_$type"};
+        for my $c (@pow) {
+            my ($x, $y, $want) = @$c;
+            is show($fn->($x, $y)), $want, "pow_$type(" . show($x) . ', ' . show($y) . ") is $want";
+        }
+        my $at    = \&{"PerCUDA::Math::atan2_$type"};
+        my $pi    = atan2(0, -1);
+        my @atan2 = (
+
+            # y, x, expected
+            [ $nz, 1,   '-0' ], [ $nz, 0,   '-0' ], [ $nz, $inf, '-0' ], [ 0,  1, '+0' ], [ 0,   0,     '+0' ],
+            [ 0,   $nz, $pi ],  [ $nz, $nz, -$pi ], [ $nz, -1,   -$pi ], [ 0, -1, $pi ],  [ $nz, -$inf, -$pi ],
+        );
+        for my $c (@atan2) {
+            my ($y, $x, $want) = @$c;
+            my $raw = $at->($y, $x);
+            my $got = show($raw);
+            if ($want =~ /\A[-+](?:0|inf)\z/) {
+                is $got, $want, "atan2_$type(" . show($y) . ', ' . show($x) . ") is $want";
+            }
+            else {
+                cmp_ok abs($raw - $want), '<', 1e-6,
+                    "atan2_$type(" . show($y) . ', ' . show($x) . ') is ' . sprintf('%.4f', $want);
+            }
+        }
+    }
+};
+
+subtest 'random() converts a float argument as the GPU does in every mode' => sub {
+    my @v = (1e10, -1e10, 3e9, 2147483647.0, 1e30, 9**9**9, -9**9**9, 5.7);
+    my %out;
+    for my $mode (qw(fast compat)) {
+        my $r = PerCUDA->new(
+            engine   => 'perl',
+            mode     => $mode,
+            size     => 'a',
+            argument => [ a => 'f', o => 'f' ],
+            returns  => ['o'],
+            source   => 'my $i = thread_index(); $o->[$i] = random(7, $a->[$i]);',
+        );
+        $out{$mode} = $r->run([@v], [ (0) x @v ]);
+    }
+    is $out{fast}, $out{compat}, 'saturating conversion in fast mode too';
+};
+
 like dies { PerCUDA->new(mode => 'slow', argument => [ a => 'f' ], source => 'my $x = thread_index(); $a->[$x] = 1;') },
     qr/mode must be/,
     'rejects unknown modes';
