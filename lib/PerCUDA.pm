@@ -780,8 +780,9 @@ CPUs the process may run on (as set by C<taskset>) and a container's CPU
 limit. The rows of the grid (the first value of
 C<thread_index()>) are dealt out to forked processes, which send back their
 rows of the arrays in C<returns>; results are the same as with one process. Only
-kernels whose stores all use that value, unchanged, as the first index are
-split; others run in one process. Forking and sending the rows back take
+kernels whose stores all use that value, unchanged, as the first index, and
+that read the arrays they write only at that index, are split; others run in
+one process. Forking and sending the rows back take
 time, so quick kernels, and kernels that do little per element of large
 arrays, run slower than in one process.
 
@@ -1165,7 +1166,9 @@ or the same name in both declarations, is an error); the last one runs along CUD
 
 =item * Scalars declared with C<my>, scalar and array arguments
 (C<< $a->[$i]->[$j] >> or C<< $a->[$i][$j] >>, up to 3 dimensions). Kernels
-cannot declare arrays, hashes or strings.
+cannot declare arrays, hashes or strings. A scalar argument is a copy for each
+thread, as on the GPU: assigning to it changes neither the caller's value nor
+what other threads see.
 
 =item * Operators: C<+ - * / % **>, C<++ -->,
 C<& | ^ ~ << E<gt>E<gt>>, C<&& || ! and or not>, C<< == != < > <= >= >>,
@@ -1326,7 +1329,8 @@ Others:
 Perl 5.40 or later. The GPU engine needs L<CUDA::DriverAPI> with NVRTC (CUDA
 12.0 or later) and an NVIDIA GPU; without them, kernels run on the perl
 engine (C<< engine => 'gpu' >> croaks with the reason). CUDA::DriverAPI
-v0.0.1 or later is required (its object API, C<< CUDA::DriverAPI->device >>);
+v0.0.1 or later is required for the GPU engine (its object API,
+C<< CUDA::DriverAPI->device >>);
 older development versions are reported as such. L<PDL> is optional.
 
 The perl engine needs a perl with 64-bit integers (C<perl -V:ivsize> gives 8;

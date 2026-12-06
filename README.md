@@ -135,8 +135,9 @@ Framework for Perl" (Fukumoto and Ishiura, IEICE Technical Report, 2014) and
     limit. The rows of the grid (the first value of
     `thread_index()`) are dealt out to forked processes, which send back their
     rows of the arrays in `returns`; results are the same as with one process. Only
-    kernels whose stores all use that value, unchanged, as the first index are
-    split; others run in one process. Forking and sending the rows back take
+    kernels whose stores all use that value, unchanged, as the first index, and
+    that read the arrays they write only at that index, are split; others run in
+    one process. Forking and sending the rows back take
     time, so quick kernels, and kernels that do little per element of large
     arrays, run slower than in one process.
     - `check`: true to check every array index (default off). An index out
@@ -501,7 +502,9 @@ or the same name in both declarations, is an error); the last one runs along CUD
 
 - Scalars declared with `my`, scalar and array arguments
 (`$a->[$i]->[$j]` or `$a->[$i][$j]`, up to 3 dimensions). Kernels
-cannot declare arrays, hashes or strings.
+cannot declare arrays, hashes or strings. A scalar argument is a copy for each
+thread, as on the GPU: assigning to it changes neither the caller's value nor
+what other threads see.
 - Operators: `+ - * / % **`, `++ --`,
 `& | ^ ~ << >>`, `&& || ! and or not`, `== != < > <= >=`,
 `?:` and assignment operators.
@@ -638,7 +641,8 @@ Others:
 Perl 5.40 or later. The GPU engine needs [CUDA::DriverAPI](https://metacpan.org/pod/CUDA%3A%3ADriverAPI) with NVRTC (CUDA
 12.0 or later) and an NVIDIA GPU; without them, kernels run on the perl
 engine (`engine => 'gpu'` croaks with the reason). CUDA::DriverAPI
-v0.0.1 or later is required (its object API, `CUDA::DriverAPI->device`);
+v0.0.1 or later is required for the GPU engine (its object API,
+`CUDA::DriverAPI->device`);
 older development versions are reported as such. [PDL](https://metacpan.org/pod/PDL) is optional.
 
 The perl engine needs a perl with 64-bit integers (`perl -V:ivsize` gives 8;
