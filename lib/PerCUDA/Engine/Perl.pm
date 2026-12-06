@@ -334,17 +334,22 @@ sub _pack_rows ($array, $format, $rank, $xs) {
 
 # Every value is a number that $format keeps exactly. An int array can hold
 # inf, nan or a float beyond 64 bits (int() of a float keeps them), which
-# 'q' refuses or clamps; 'd' keeps every number, but not a string.
+# 'q' refuses or clamps; 'd' keeps every double, but neither a string nor an
+# integer beyond 2**53 (mode 'fast' keeps a product of integers exact).
 sub _packable ($format, $values) {
     return !grep { !defined || ref($_) || !(abs($_) < 9e18) } @$values if $format eq 'q';
     return !grep { !defined || ref($_) } @$values if $format eq 'd';
-    return !grep { !defined || ref($_) || !_is_number($_) } @$values;
+    return !grep { !defined || ref($_) || !_is_double($_) } @$values;
 }
 
-# A number, not a string (even a numeric one): pack would turn it into a number.
-sub _is_number ($value) {
+# A number that a double holds exactly, not a string (even a numeric one:
+# pack would turn it into a number) nor an integer beyond 2**53 (pack would
+# round it).
+sub _is_double ($value) {
     my $flags = B::svref_2object(\$value)->FLAGS;
-    return !($flags & B::SVp_POK()) && ($flags & (B::SVp_IOK() | B::SVp_NOK()));
+    return 0 if $flags & B::SVp_POK();
+    return 1 if ($flags & (B::SVp_IOK() | B::SVp_NOK())) == B::SVp_NOK();
+    return ($flags & B::SVp_IOK()) && abs($value) <= 9007199254740992;
 }
 
 sub _unpack_nested ($packed, $format, $rank) {

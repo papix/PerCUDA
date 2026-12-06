@@ -97,6 +97,34 @@ subtest 'double precision is IEEE on integral values' => sub {
         returns   => ['out'],
     );
     is f0(@{ scalar $r->run([255.0], [0]) }), [70110209207109376], 'powi';
+
+    # compared as strings: %.0f would round a 64-bit integer to a double too
+    $r = perl_run(
+        'my $x = thread_index(); $out->[$x] = $in->[$x] ** $e->[$x];',
+        [ in => 'double', e => 'double', out => 'double' ],
+        precision => 'double',
+        returns   => ['out'],
+    );
+    my $want = unpack 'd', pack 'd', 7**21;
+    is [ map { "$_" } @{ scalar $r->run([ 7.0, -7.0 ], [ 21.0, 21.0 ], [ 0, 0 ]) } ], [ "$want", '-' . $want ],
+        '** with a double exponent';
+};
+
+subtest 'perl_processes keeps integers beyond 2**53 in mode fast' => sub {
+    for my $type (qw(double float)) {
+        my @got = map {
+            my $r = perl_run(
+                'my ($i, $j) = thread_index(); $o->[$i][$j] = $a->[$i][$j] * $a->[$i][$j] * 3;',
+                [ a => $type, o => $type ],
+                mode           => 'fast',
+                returns        => ['o'],
+                perl_processes => $_,
+            );
+            join ' ', map { "@$_" } @{ scalar $r->run([ [ 123456789, 2 ], [ 5, 7 ] ], [ [ 0, 0 ], [ 0, 0 ] ]) };
+        } 1, 2;
+        is $got[1], $got[0], "$type: 2 processes give what 1 does";
+        like $got[0], qr/\A45724736250571563 /, "$type: the integer product is kept";
+    }
 };
 
 subtest 'no imprecision warning' => sub {

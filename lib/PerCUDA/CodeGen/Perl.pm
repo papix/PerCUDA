@@ -434,7 +434,7 @@ sub _expr ($self, $e) {
             }
             my ($l, $r) = ($self->_cast($type, $e->{l}), $self->_cast($type, $e->{r}));
             return "PerCUDA::Math::pow_$type($l, $r)" if $self->{portable};
-            return $self->_round($type, "($l ** $r)");
+            return $self->_round($type, "($l ** $r)", 1);    # perl gives integral powers as exact integers
         }
 
         # division and modulus by zero give inf/nan and 0 as on the GPU, instead of dying
