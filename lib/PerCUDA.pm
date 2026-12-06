@@ -782,7 +782,8 @@ C<thread_index()>) are dealt out to forked processes, which send back their
 rows of the arrays in C<returns>; results are the same as with one process. Only
 kernels whose stores all use that value, unchanged, as the first index, and
 that read the arrays they write only at that index, are split; others run in
-one process. Forking and sending the rows back take
+one process, as does every kernel on a system without a real C<fork>
+(Windows). Forking and sending the rows back take
 time, so quick kernels, and kernels that do little per element of large
 arrays, run slower than in one process.
 

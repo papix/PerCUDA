@@ -146,6 +146,9 @@ sub run ($self, @values) {
     return map { $values[$_] } @results;
 }
 
+# Windows only emulates fork with threads, which PerCUDA does not support.
+my $REAL_FORK = $Config::Config{d_fork} && $^O ne 'MSWin32';
+
 # With perl_processes > 1, splits the x axis between forked processes, which send
 # back their rows of the returned arrays. Only kernels whose stores all use the
 # first thread index as the first index qualify, so that the processes never write the same
@@ -157,6 +160,7 @@ sub _run_parallel ($self, $call, $layout, $results) {
     my $jobs   = $self->{processes} // 1;
     $jobs = $size_x if $jobs > $size_x;
     return 0 if $jobs < 2 || !$self->{analyzer}->writes_own_rows;
+    return 0 unless $REAL_FORK;
 
     # Arrays whose new contents must survive the run: returned arrays and
     # written device arrays.

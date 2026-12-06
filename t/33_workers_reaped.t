@@ -1,6 +1,9 @@
 use v5.40;
 use Test2::V0;
+use Config;
 use POSIX ();
+
+skip_all 'needs a real fork' unless $Config{d_fork} && $^O ne 'MSWin32';
 
 # perl_processes: when starting or reading the worker processes fails, the
 # workers already started are stopped and waited for before run dies.
