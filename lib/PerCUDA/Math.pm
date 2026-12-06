@@ -3,6 +3,10 @@ use v5.40;
 use Carp  ();
 use POSIX ();
 
+# expressions are walked recursively, and a long sum (a + b + c ...) is
+# already deeper than perl's recursion warning
+no warnings 'recursion';
+
 # PerCUDA's own exp, log, sin, cos, atan2 and pow for mode => 'exact'.
 #
 # CUDA's math functions are fast but not reproducible outside the GPU (expf

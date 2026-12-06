@@ -2,6 +2,10 @@ package PerCUDA::Parser;
 use v5.40;
 use Carp ();
 
+# a parenthesized expression goes down every precedence level, so a dozen
+# nested parentheses already exceed the depth of perl's recursion warning
+no warnings 'recursion';
+
 # Errors point at the caller of PerCUDA->new (or of a :GPU sub).
 our @CARP_NOT = qw(PerCUDA PerCUDA::Kernel PerCUDA::Context);
 

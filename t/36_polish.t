@@ -112,4 +112,18 @@ subtest 'no imprecision warning' => sub {
     is \@warnings, [], 'no warning';
 };
 
+subtest 'long expressions do not warn about deep recursion' => sub {
+    my @warnings;
+    local $SIG{__WARN__} = sub { push @warnings, @_ };
+    my $sum    = join ' + ', map { "\$in->[\$i] * $_.0" } 1 .. 200;
+    my $nested = '$in->[$i]';
+    $nested = "($nested + 1.0)" for 1 .. 50;
+    for my $e ($sum, $nested) {
+        my $r = perl_run("my \$i = thread_index(); \$out->[\$i] = $e;", [ in => 'float', out => 'float' ]);
+        $r->cuda_source;
+        $r->run([1], [0]);
+    }
+    is \@warnings, [], 'no warning';
+};
+
 done_testing;

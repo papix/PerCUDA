@@ -3,6 +3,10 @@ use v5.40;
 use Scalar::Util      qw(refaddr);
 use PerCUDA::Analyzer qw(is_pure assigned_symbols walk error);
 
+# expressions are walked recursively, and a long sum (a + b + c ...) is
+# already deeper than perl's recursion warning
+no warnings 'recursion';
+
 # Emits the kernel as a Perl function for the perl engine. It loops over every
 # thread index (Fig. 3(b) of the paper) and follows the GPU semantics where
 # Perl differs: single precision values are rounded after every operation,

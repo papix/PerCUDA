@@ -3,6 +3,10 @@ use v5.40;
 use PerCUDA::Analyzer qw(is_pure error);
 use PerCUDA::Math;
 
+# expressions are walked recursively, and a long sum (a + b + c ...) is
+# already deeper than perl's recursion warning
+no warnings 'recursion';
+
 # Emits the kernel as CUDA C++ for NVRTC. Arrays are flattened in row-major
 # order. The last Perl axis is mapped to CUDA's x axis,
 # so that neighbouring threads touch neighbouring elements (coalesced access).

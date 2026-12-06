@@ -9,6 +9,10 @@ use List::Util    qw(max);
 use Scalar::Util  qw(refaddr);
 use PerCUDA::Data qw(type_code);
 
+# expressions are walked recursively, and a long sum (a + b + c ...) is
+# already deeper than perl's recursion warning
+no warnings 'recursion';
+
 # Semantic analysis of a kernel AST (PerCUDA::Parser): decides whether each
 # argument is an array or a scalar, resolves variables to symbols and infers
 # the type of every local. The code generators (PerCUDA::CodeGen::CUDA and
