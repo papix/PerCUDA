@@ -42,22 +42,23 @@ sub name ($self) { return 'perl' }
 sub perl_source ($self) { return $self->{perl_source} }
 
 sub make_array ($self, $data, $dims, $rank, $type) {
-    my $nested = defined $data ? $self->_converted($data, $rank, $type, 'array data') : zeros($dims);
+    my $nested = defined $data ? $self->_converted($data, $rank, $type, 'array data', 1) : zeros($dims);
     return PerCUDA::Array->_new(engine => 'perl', type => $type, dims => $dims, data => $nested, owner => $self);
 }
 
 # A copy of a nested array or ndarray converted as the GPU stores it
-# (single precision rounding is skipped in mode => 'fast'), with its shape
-# checked as the GPU engine does. $what names the data in an error.
-sub _converted ($self, $data, $rank, $type, $what) {
+# (single precision rounding is skipped in mode => 'fast', except for device
+# arrays, $stored, which kernels of any mode share), with its shape checked as
+# the GPU engine does. $what names the data in an error.
+sub _converted ($self, $data, $rank, $type, $what, $stored = 0) {
     my $nested = is_ndarray($data) ? $data->unpdl : $data;
-    $type = 'd' if $type eq 'f' && ($self->{mode} // 'compat') eq 'fast';
+    $type = 'd' if $type eq 'f' && !$stored && ($self->{mode} // 'compat') eq 'fast';
     return PerCUDA::Engine::attempt($what, sub { convert_array($nested, $rank, $type) });
 }
 
 # Device array contents, in place, as in PerCUDA::Engine::GPU.
 sub array_set ($self, $array, $data) {
-    @{ $array->{data} } = @{ $self->_converted($data, scalar @{ $array->{dims} }, $array->{type}, 'set data') };
+    @{ $array->{data} } = @{ $self->_converted($data, scalar @{ $array->{dims} }, $array->{type}, 'set data', 1) };
     return;
 }
 
@@ -70,7 +71,7 @@ sub array_get ($self, $array, $into) {
 }
 
 sub array_fill ($self, $array, $value) {
-    my ($converted) = @{ $self->_converted([$value], 1, $array->{type}, 'fill value') };
+    my ($converted) = @{ $self->_converted([$value], 1, $array->{type}, 'fill value', 1) };
     my sub filled ($dims) {
         return [ ($converted) x $dims->[0] ] if @$dims == 1;
         my @inner = @{$dims}[ 1 .. $#$dims ];

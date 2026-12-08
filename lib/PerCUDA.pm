@@ -759,6 +759,9 @@ L</DIFFERENCES BETWEEN ENGINES>):
 
 =item C<fast>: each engine as fast as it can be. The perl engine skips single
 precision rounding and 32-bit integer wrapping, so results differ slightly.
+Device arrays still hold the values given to C<array>, C<set> and C<fill> as
+the GPU stores them (kernels of every mode share them), but what a C<fast>
+kernel stores into one is not rounded.
 
 =item C<compat> (default): the GPU stays as fast as C<fast>; the perl engine
 follows the GPU semantics, which makes it several times slower. Results are
@@ -1173,7 +1176,11 @@ what other threads see.
 
 =item * Operators: C<+ - * / % **>, C<++ -->,
 C<& | ^ ~ << E<gt>E<gt>>, C<&& || ! and or not>, C<< == != < > <= >= >>,
-C<?:> and assignment operators.
+C<?:> and assignment operators. An expression may not change a variable or
+an array in one operand and use it in another (C<$x + $x++>, C<atan2($y++, $y)>),
+since the GPU evaluates operands in no defined order; C<&& || and or> and the
+condition of C<?:> come first, and an assignment may use its own target on
+its right side (C<$x = $x + 1>). C<?:> cannot be assigned to.
 
 =item * Control: C<if>/C<elsif>/C<else>, C<unless>, C<for (;;)>,
 C<for my $i (A .. B)>, C<while>, C<until>, C<last>, C<next>, C<return>
@@ -1194,8 +1201,12 @@ precision. It is a counter-based generator: the same arguments always give
 the same number, so pass what makes each draw distinct, e.g.
 C<random($seed, $i, $j, $step)>. It uses 32-bit integer arithmetic only (a
 chain of Chris Wellons' triple32 hash), so both engines give the same numbers
-in every mode. A float argument is converted to an int as on the GPU
-(truncated, saturated at the int range, nan as 0) on both engines. It is meant for simulations, not for cryptography.
+for the same int arguments in every mode. A float argument is converted to an
+int as on the GPU (truncated, saturated at the int range, nan as 0) on both
+engines; with C<< mode => 'fast' >>, a float argument computed by the kernel
+(C<random($x * 1.5)>) skips single precision rounding on perl, so it may
+become another int and give another number. It is meant for simulations, not
+for cryptography.
 
 =back
 

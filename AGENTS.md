@@ -58,7 +58,9 @@ Setup, commands, layout and style are in `CONTRIBUTING.md`; read it first.
 - Errors raised inside the engines use `@CARP_NOT` so that they point at the
   caller of `run`; generated kernel packages declare it too.
 - The GPU code is compiled with `--fmad=false`; fused multiply-add would break
-  the exact match.
+  the exact match. `--std=c++17` fixes the order of evaluation of `=`;
+  `Analyzer::_check_sequencing` rejects every other unsequenced change of a
+  variable or array (`$x + $x++`), which C++ leaves undefined.
 - The CUDA code must never rely on C++ undefined behavior: NVRTC exploits it
   when it sees constants (it folded `a + 1 > a` to true). Int `+ - *`,
   negation and `++ --` go through `percuda_add`/`sub`/`mul`/`neg`/`inc`,

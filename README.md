@@ -119,6 +119,9 @@ Framework for Perl" (Fukumoto and Ishiura, IEICE Technical Report, 2014) and
     ["DIFFERENCES BETWEEN ENGINES"](#differences-between-engines)):
         - `fast`: each engine as fast as it can be. The perl engine skips single
         precision rounding and 32-bit integer wrapping, so results differ slightly.
+        Device arrays still hold the values given to `array`, `set` and `fill` as
+        the GPU stores them (kernels of every mode share them), but what a `fast`
+        kernel stores into one is not rounded.
         - `compat` (default): the GPU stays as fast as `fast`; the perl engine
         follows the GPU semantics, which makes it several times slower. Results are
         identical unless the kernel calls `exp`, `log`, `sin`, `cos`, `atan2` or
@@ -508,7 +511,11 @@ thread, as on the GPU: assigning to it changes neither the caller's value nor
 what other threads see.
 - Operators: `+ - * / % **`, `++ --`,
 `& | ^ ~ << >>`, `&& || ! and or not`, `== != < > <= >=`,
-`?:` and assignment operators.
+`?:` and assignment operators. An expression may not change a variable or
+an array in one operand and use it in another (`$x + $x++`, `atan2($y++, $y)`),
+since the GPU evaluates operands in no defined order; `&& || and or` and the
+condition of `?:` come first, and an assignment may use its own target on
+its right side (`$x = $x + 1`). `?:` cannot be assigned to.
 - Control: `if`/`elsif`/`else`, `unless`, `for (;;)`,
 `for my $i (A .. B)`, `while`, `until`, `last`, `next`, `return`
 (ends the thread), and statement modifiers `if`/`unless`.
@@ -525,8 +532,12 @@ precision. It is a counter-based generator: the same arguments always give
 the same number, so pass what makes each draw distinct, e.g.
 `random($seed, $i, $j, $step)`. It uses 32-bit integer arithmetic only (a
 chain of Chris Wellons' triple32 hash), so both engines give the same numbers
-in every mode. A float argument is converted to an int as on the GPU
-(truncated, saturated at the int range, nan as 0) on both engines. It is meant for simulations, not for cryptography.
+for the same int arguments in every mode. A float argument is converted to an
+int as on the GPU (truncated, saturated at the int range, nan as 0) on both
+engines; with `mode => 'fast'`, a float argument computed by the kernel
+(`random($x * 1.5)`) skips single precision rounding on perl, so it may
+become another int and give another number. It is meant for simulations, not
+for cryptography.
 
 Local variables are typed by inference: a variable is an int unless a float
 value is ever assigned to it. `/` always divides as floating point, as in
