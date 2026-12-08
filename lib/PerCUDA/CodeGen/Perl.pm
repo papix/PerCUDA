@@ -229,6 +229,7 @@ sub _counting_loop ($self, $s) {
         }
     );
     return unless $simple;
+    return if grep { $_ == $sym } @vars;    # the limit changes with the variable
     my $assigned = assigned_symbols($s->{body});
     return if grep { $assigned->{ refaddr $_ } } $sym, @vars;
 

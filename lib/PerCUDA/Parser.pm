@@ -323,6 +323,7 @@ sub _assign_expr ($self) {
     my $l   = $self->_ternary;
     my $tok = $self->_peek;
     if ($tok->{type} eq 'op' && $ASSIGN_OP{ $tok->{value} }) {
+        $self->_error('assignment to ?: is not supported; use if/else') if $l->{t} eq 'cond';
         $self->_error('left side of assignment must be a variable or array element')
             unless $l->{t} eq 'var' || $l->{t} eq 'elem';
         $self->_next;
@@ -336,7 +337,10 @@ sub _ternary ($self) {
     if ($self->_accept(op => '?')) {
         my $a = $self->_assign_expr;
         $self->_expect(op => ':');
-        my $b = $self->_assign_expr;
+
+        # the false branch binds tighter than assignment: perl reads
+        # $c ? $p : $q = 9 as ($c ? $p : $q) = 9, which _assign_expr rejects
+        my $b = $self->_ternary;
         return { t => 'cond', c => $c, a => $a, b => $b };
     }
     return $c;

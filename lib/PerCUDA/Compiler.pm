@@ -16,8 +16,9 @@ sub new ($class, %args) {
         context   => $context,
         cache_dir => _set($args{cache_dir}) // _set($ENV{PERCUDA_CACHE_DIR}) // scalar(default_cache_dir()),
 
-        # no fused multiply-add, so that every operation rounds like the perl engine
-        options => ['--fmad=false'],
+        # no fused multiply-add, so that every operation rounds like the perl
+        # engine; C++17 for the order of evaluation of = (Analyzer::_check_sequencing)
+        options => [ '--fmad=false', '--std=c++17' ],
     }, $class;
     $self->{device} = join '.', $context->compute_capability;
     return $self;
