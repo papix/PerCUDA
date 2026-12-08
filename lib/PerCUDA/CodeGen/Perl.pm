@@ -442,13 +442,14 @@ sub _expr ($self, $e) {
         if ($op eq '%') {
             my ($l, $r) = ($self->_expr($e->{l}), $self->_expr($e->{r}));
 
-            # float operands are converted to 64-bit ints as on the GPU (percuda_f2ll)
-            return "PerCUDA::Runtime::mod_f($l, $r)"
-                if $self->{exact} && grep { $an->type_of($_) ne 'i' } $e->{l}, $e->{r};
+            # float operands are converted to 64-bit ints as on the GPU
+            # (percuda_f2ll), also in mode 'fast': perl's own % keeps a
+            # fraction of an operand beyond 2**64 (fmod), which an int must not
+            # hold (5 % 0.5 dies)
+            return "PerCUDA::Runtime::mod_f($l, $r)" if grep { $an->type_of($_) ne 'i' } $e->{l}, $e->{r};
             return "($l % $r)" if $self->_grid_size($e->{r});    # never zero inside the loops
             return "PerCUDA::Runtime::mod($l, $r)" unless is_pure($e->{r});
-            my $test = $an->type_of($e->{r}) eq 'i' ? $r : "int($r)";
-            return "($test ? $l % $r : 0)";
+            return "($r ? $l % $r : 0)";
         }
         return $self->_round('i', $self->_int_sum($e)) if $type eq 'i' && ($op eq '+' || $op eq '-');
         my ($l, $r) = ($self->_cast($type, $e->{l}), $self->_cast($type, $e->{r}));

@@ -118,4 +118,32 @@ subtest 'device arrays of every mode hold what the GPU stores' => sub {
     }
 };
 
+subtest '% of float operands as on the GPU in every mode' => sub {
+
+    # perl's own % keeps a fraction of an operand beyond 2**64 (fmod): it
+    # died as a divisor (5 % 0.5) and perl_processes workers truncated it
+    my $nan = 9**9**9 / 9**9**9;
+    my @a   = (1.5,   7, 2.25,  9, 1.75,  0, -5.5,  1e10, $nan, 5, -1e19, 2.5);
+    my @b   = (1e300, 3, 1e300, 2, 1e300, 5, 1e300, 1e12, 5, $nan, 7, -9**9**9);
+    my $want =
+        [ [ 0, 0, -1, 0, 0, 1, 7, -1410065407, 1, 1, -5, -1 ], [ 0, 0, 0, 0, 0, 0, 5, -1410065402, 0, 0, 0, 0 ], ];
+    for my $engine (both_engines) {
+        for my $mode (qw(fast compat exact)) {
+            for my $jobs (1, 3) {
+                my $r = PerCUDA->new(
+                    engine         => $engine,
+                    mode           => $mode,
+                    perl_processes => $jobs,
+                    size           => 'o',
+                    argument       => [ a => 'double', b => 'double', o => 'int', m => 'int' ],
+                    returns        => [qw(o m)],
+                    source         =>
+                        'my $i = thread_index(); my $v = 1 - ($a->[$i] % $b->[$i]); $o->[$i] = $v; $m->[$i] = 5 % $v;',
+                );
+                is [ $r->run(\@a, \@b, [ (0) x @a ], [ (0) x @a ]) ], $want, "$engine $mode perl_processes $jobs";
+            }
+        }
+    }
+};
+
 done_testing;
