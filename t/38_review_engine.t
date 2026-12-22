@@ -5,6 +5,18 @@ use PerCUDATest;
 use PerCUDA;
 use PerCUDA::Data ();
 
+sub with_pod : GPU ($a, $o) {
+    my $i = thread_index();
+
+=pod
+
+Documentation inside a kernel: $a->[ { is not code.
+
+=cut
+
+    $o->[$i] = $a->[$i] + 1;    # after the POD
+}
+
 my sub runner ($engine, %args) {
     return PerCUDA->new(
         engine   => $engine,
@@ -84,6 +96,10 @@ subtest 'integers beyond 2**53 convert to float in one rounding' => sub {
         'a leading nan does not hide a large integer';
     is PerCUDA::Data::convert_array([ [ 1.5, 0.1 ] ], 2, 'f')->[0], [ 1.5, unpack('f', pack('f', 0.1)) ],
         'small values are as before';
+};
+
+subtest 'POD inside a :GPU sub is skipped' => sub {
+    is with_pod([ 1, 2, 3 ], []), [ 2, 3, 4 ], 'the kernel runs';
 };
 
 done_testing;

@@ -108,6 +108,16 @@ sub extract_sub ($text, $name, $line) {
     my $decl  = defined $name ? qr/\bsub\s+(?:\w*::)*\Q$name\E\b/ : qr/\bsub\b(?=\s*(?:[(:{]|\z))/;
     my @lines = split /^/, $text;
 
+    # POD blocks (=word ... =cut) are not code: blank them, keeping the line
+    # numbers.
+    my $in_pod;
+    for my $l (@lines) {
+        $in_pod = 1 if $l =~ /\A=[A-Za-z]/ && $l !~ /\A=cut\b/;
+        my $is_cut = $l =~ /\A=cut\b/;
+        $l      = "\n" if $in_pod || $is_cut;
+        $in_pod = 0    if $is_cut;
+    }
+
     # Searched in the whole text without comments ($#array is not one),
     # because the declaration may span lines ("sub\nname"); each match is
     # attributed to the line of its "sub".
