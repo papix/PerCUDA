@@ -418,10 +418,12 @@ sub _expr ($self, $e) {
 
             # the deciding operand, converted to the type of the expression as on the GPU
             my ($lt, $rt) = ($self->_cast($type, $e->{l}), $self->_cast($type, $e->{r}));
-            if (!is_pure($e->{l})) {    # the left operand is evaluated once, whatever it changes
-                return $op eq '||'
-                    ? "do { my \$percuda_v = $lt; \$percuda_v ? \$percuda_v : $rt }"
-                    : "do { my \$percuda_v = $lt; \$percuda_v ? $rt : \$percuda_v }";
+
+            # An impure left operand is evaluated once, whatever it changes;
+            # perl's own || and && give the deciding operand (a bare
+            # $percuda_v in a ?: would warn in void context).
+            if (!is_pure($e->{l})) {
+                return "do { my \$percuda_v = $lt; \$percuda_v $op $rt }";
             }
             my $lc = $self->_expr($e->{l});
             return $op eq '||' ? "($lc ? $lt : $rt)" : "($lc ? $rt : $lt)";
