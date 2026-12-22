@@ -262,9 +262,7 @@ subtest 'covered and writes_own_rows are sound on hand-picked and generated kern
     local $SIG{__WARN__} = sub { push @warnings, @_ };
     for my $case (@cases) {
         my $warned = sub ($name, $source) {
-
-            # the void-context modulus warning is known; see the todo test below
-            my @other = grep { !/Useless use of modulus/ } splice @warnings;
+            my @other = splice @warnings;
             push @failed, "$name warns: @other\n  $source" if @other;
         };
         my ($name, $dim, $source) = @$case{qw(name dim source)};
@@ -310,7 +308,21 @@ subtest 'a condition that is only a modulus raises no perl warning' => sub {
     local $SIG{__WARN__} = sub { push @warnings, @_ };
     my $r = kernel('my $i = thread_index(); $i % 2 && ($o->[$i] = 1);', 1, 4);
     is scalar $r->run([ (0) x 4 ], [ (0) x 4 ], [ (0) x 4 ], 0), [ 0, 1, 0, 1 ], 'the result';
-    todo 'the generated perl evaluates the modulus in void context' => sub { is \@warnings, [], 'no warnings' };
+
+    # the value of && and || is the deciding operand, as a statement and as an expression
+    for my $mode (qw(fast compat exact)) {
+        my $v = sub ($source) {
+            my $k = kernel("my \$i = thread_index(); $source", 1, 6, mode => $mode);
+            return scalar $k->run([ 5, 0, 3, 0, 7, 9 ], [ (-1) x 6 ], [ (0) x 6 ], 0);
+        };
+        is $v->('$o->[$i] = $i % 3 && $a->[$i];'), [  0,  0,  3,  0,  7,  9 ], "$mode: % && a";
+        is $v->('$o->[$i] = $i % 3 || $a->[$i];'), [  5,  1,  2,  0,  1,  2 ], "$mode: % || a";
+        is $v->('$o->[$i] = $a->[$i] || $i % 4;'), [  5,  1,  3,  3,  7,  9 ], "$mode: a || %";
+        is $v->('$o->[$i] = $a->[$i] && $i % 4;'), [  0,  0,  2,  0,  0,  1 ], "$mode: a && %";
+        is $v->('$i % 2 || ($o->[$i] = 4);'),      [  4, -1,  4, -1,  4, -1 ], "$mode: % || statement";
+        is $v->('$i % 2 && ($o->[$i] = 4);'),      [ -1,  4, -1,  4, -1,  4 ], "$mode: % && statement";
+    }
+    is \@warnings, [], 'no warnings';
 };
 
 done_testing;

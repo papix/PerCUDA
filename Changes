@@ -2,6 +2,10 @@ Revision history for Perl extension PerCUDA
 
 {{$NEXT}}
 
+    - The perl engine no longer warns "Useless use of modulus in void
+      context" for a kernel whose && or || has a bare modulus as its
+      left operand
+
 v0.0.1 2026-12-06T14:09:11Z
 
     - First release to CPAN: a rebuild of the 2013 prototype for Perl 5.40

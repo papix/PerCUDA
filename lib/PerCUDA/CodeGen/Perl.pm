@@ -426,6 +426,11 @@ sub _expr ($self, $e) {
                 return "do { my \$percuda_v = $lt; \$percuda_v $op $rt }";
             }
             my $lc = $self->_expr($e->{l});
+
+            # The condition is also the deciding operand when no conversion
+            # is needed: perl's own || and && return it without a second copy,
+            # which would warn in void context (e.g. a bare modulus).
+            return "($lc $op $rt)" if $lc eq $lt;
             return $op eq '||' ? "($lc ? $lt : $rt)" : "($lc ? $rt : $lt)";
         }
         if ($BITOP{$op}) {
