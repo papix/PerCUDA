@@ -3,6 +3,10 @@ use v5.40;
 use PerCUDA::Analyzer qw(is_pure error);
 use PerCUDA::Math;
 
+# expressions are walked recursively, and a long sum (a + b + c ...) is
+# already deeper than perl's recursion warning
+no warnings 'recursion';
+
 # Emits the kernel as CUDA C++ for NVRTC. Arrays are flattened in row-major
 # order. The last Perl axis is mapped to CUDA's x axis,
 # so that neighbouring threads touch neighbouring elements (coalesced access).
@@ -141,7 +145,7 @@ sub generate ($self) {
             my $const = $arg->{written} ? '' : 'const ';
             push @params, "$const$ctype *__restrict__ v_$p->{name}";
         }
-        elsif ($p->{kind} eq 'size') {
+        elsif ($p->{kind} eq 'size' || $p->{kind} eq 'offset') {
             push @params, "int percuda_$p->{name}";
         }
         else {
@@ -151,8 +155,9 @@ sub generate ($self) {
 
     my @prologue;
     for my $i (0 .. $#axes) {
-        my $cuda = (qw(x y z))[ $#axes - $i ];
-        push @prologue, "int percuda_$axes[$i] = blockIdx.$cuda * blockDim.$cuda + threadIdx.$cuda;";
+        my $cuda  = (qw(x y z))[ $#axes - $i ];
+        my $block = $i < $#axes ? "(blockIdx.$cuda + percuda_offset_$axes[$i])" : "blockIdx.$cuda";
+        push @prologue, "int percuda_$axes[$i] = $block * blockDim.$cuda + threadIdx.$cuda;";
     }
     push @prologue, 'if (' . join(' || ', map { "percuda_$_ >= percuda_size_$_" } @axes) . ') return;';
     push @prologue, 'int percuda_scratch_i; float percuda_scratch_f; double percuda_scratch_d;' if $self->{check};

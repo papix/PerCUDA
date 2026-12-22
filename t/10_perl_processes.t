@@ -135,4 +135,65 @@ subtest 'number of CPUs' => sub {
 like dies { runner($kernel, perl_processes => 0) },      qr/perl_processes must be/, 'rejects 0';
 like dies { runner($kernel, perl_processes => 'many') }, qr/perl_processes must be/, 'rejects words';
 
+# -0.0 and nan survive the trip back from the workers, for every type, mode and rank.
+{
+    my $nz    = unpack 'd', pack 'Q', 1 << 63;
+    my $nan   = -sin(9**9**9);
+    my $bits  = sub ($v) { unpack 'Q', pack 'd', $v };
+    my $cases = [
+        [ 'double', 1, 'compat', [ $nz, 1.5, $nz, $nan ] ],
+        [ 'float',  1, 'fast',   [ $nz, 1.5, $nz, $nan ] ],
+        [ 'float',  1, 'compat', [ $nz, 1.5, $nz, $nan ] ],
+        [ 'double', 2, 'compat', [ map { [ $nz, 2.5 ] } 1 .. 4 ] ],
+        [
+            'double', 3, 'compat',
+            [
+                map {
+                    [ map { [ $nz, 0.5 ] } 1 .. 2 ]
+                } 1 .. 4
+            ]
+        ],
+        [
+            'int',
+            3,
+            'compat',
+            [
+                map {
+                    [ map { [ 3, -4 ] } 1 .. 2 ]
+                } 1 .. 4
+            ]
+        ],
+    ];
+    for my $case (@$cases) {
+        my ($type, $rank, $mode, $data) = @$case;
+        my $source = 'my $i = thread_index(); $o->[$i] = $x->[$i];';
+        my $t      = substr $type, 0, 1;
+        my @names  = qw(i j k);
+        if ($rank > 1) {
+            my $index = join '', map { "[\$$_]" } @names[ 0 .. $rank - 1 ];
+            $source = 'my ('
+                . join(', ', map { "\$$_" } @names[ 0 .. $rank - 1 ])
+                . ') = thread_index(); $o->'
+                . $index
+                . ' = $x->'
+                . $index . ';';
+        }
+        my $pc = PerCUDA->new(
+            engine         => 'perl',
+            mode           => $mode,
+            argument       => [ x => $t, o => $t ],
+            source         => $source,
+            returns        => ['o'],
+            perl_processes => 3,
+        );
+        my $got = $pc->run($data, []);
+
+        my $flatten;
+        $flatten = sub ($v) {
+            ref $v ? map { $flatten->($_) } @$v : $v;
+        };
+        is [ map { $bits->($_) } map { $flatten->($_) } $got ], [ map { $bits->($_) } map { $flatten->($_) } $data ],
+            "$type rank $rank in mode $mode keeps -0.0 and nan with perl_processes";
+    }
+}
 done_testing;

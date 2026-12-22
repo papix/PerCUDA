@@ -11,6 +11,9 @@ our @EXPORT = qw(gpu_available both_engines ndarray_engines);
 my $CACHE = File::Temp->newdir("percuda-test-$$-XXXXXXXX", TMPDIR => 1);
 $ENV{PERCUDA_CACHE_DIR} = "$CACHE";
 
+# the engine a test asks for, not the one of the environment
+delete $ENV{PERCUDA_ENGINE};
+
 sub gpu_available () {
     state $ok = PerCUDA::Engine::GPU->context_available ? 1 : 0;
     return $ok;

@@ -33,6 +33,10 @@ the tests that compare the perl engine with the GPU only run there.
 
 ## Lint, formatting and secrets
 
+`author/lint.sh`, the dotfiles and `.github/` are in the
+[repository](https://github.com/papix/PerCUDA) only, not in the CPAN
+distribution.
+
 ```sh
 author/lint.sh         # perltidy, perlcritic, English only (files and commit messages), actionlint, gitleaks (tree and history)
 author/lint.sh --fix   # reformat Perl files with .perltidyrc first

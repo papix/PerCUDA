@@ -36,6 +36,12 @@ for my $engine (both_engines()) {
         }
         is $pc->array(type => 'double', dims => [1])->fill('1.50')->get->[0] . '', '1.5',
             'fill stores a number, not the string';
+        my $nz = unpack 'd', pack 'Q', 1 << 63;
+        for my $type (qw(float double)) {
+            my $z = $pc->array(type => $type, dims => [3])->fill($nz)->get;
+            is [ map { unpack 'Q', pack 'd', $_ } @$z ], [ (1 << 63) x 3 ], "$type fill keeps -0.0";
+        }
+        is $pc->array(type => 'int', dims => [2])->fill($nz)->get, [ 0, 0 ], 'int fill of -0.0 is 0';
         my $f = $pc->array(type => 'float', dims => [2])->fill($NAN);
         ok((grep { $_ != $_ } @{ $f->get }) == 2, 'fill with nan');
 

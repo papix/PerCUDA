@@ -3,6 +3,10 @@ use v5.40;
 use Carp  ();
 use POSIX ();
 
+# expressions are walked recursively, and a long sum (a + b + c ...) is
+# already deeper than perl's recursion warning
+no warnings 'recursion';
+
 # PerCUDA's own exp, log, sin, cos, atan2 and pow for mode => 'exact'.
 #
 # CUDA's math functions are fast but not reproducible outside the GPU (expf
@@ -12,8 +16,10 @@ use POSIX ();
 # rendered both as CUDA C++ and as Perl that rounds every operation like the
 # GPU, so the two engines give bit-identical results.
 #
-# Accuracy is a few ulp (t/12_math.t measures it); arguments of sin and cos
-# beyond about 1e5 (single) or 1e9 (double) lose precision, identically on
+# Accuracy (t/12_math.t measures it): exp about 1 ulp, log and atan2 about 3,
+# sin and cos about 2 within about 1.3e4 (single) or 2e8 (double), pow about
+# 3 ulp for moderate results but up to about 6 (single) or 26 (double) near
+# overflow; larger arguments of sin and cos lose precision, identically on
 # both engines.
 
 our @FUNCTIONS = qw(exp log sin cos atan2 pow);
@@ -86,7 +92,7 @@ $CONST{f}{$_} = _f32($CONST{f}{$_}) for keys %{ $CONST{f} };
 #
 # Expressions: number constants by name, variables by name, [op, a, b] for
 # + - * / (rounded), comparisons < <= > >= == != and && ||, and calls
-# [floor => x], [fabs => x], [ldexp => x, n], [isnan => x], [neg_zero => x].
+# [floor => x], [fabs => x], [ldexp => x, n], [isnan => x], [neg => x] (exact negation, keeps -0), [if_x_negative => v, a, b], [select => c, a, b].
 # Statements: [set => var, expr], [frexp => mvar, evar, x], [if => cond,
 # [then], [else]], [ret => expr].
 
@@ -149,7 +155,7 @@ sub _functions ($t) {
     }
     $f{sin} = [ $finite, @reduce, quadrant('s', 'c', [ '-', 'ZERO', 's' ], [ '-', 'ZERO', 'c' ]) ];
     $f{cos} = [ $finite, @reduce, quadrant('c', [ '-', 'ZERO', 's' ], [ '-', 'ZERO', 'c' ], 's') ];
-    my sub signed ($e) { return [ if_x_negative => 'y', [ '-', 'ZERO', $e ], $e ] }    # copysign(e, y)
+    my sub signed ($e) { return [ if_x_negative => 'y', [ neg => $e ], $e ] }    # copysign(e, y)
     $f{atan2} = [
         [ if  => [ '||', [ isnan => 'y' ], [ isnan => 'x' ] ], [ [ ret => 'NAN' ] ] ],
         [ set => 'ay', [ fabs => 'y' ] ],
@@ -221,10 +227,41 @@ sub _functions ($t) {
         );
     }
     $f{pow} = [
-        [ if  => [ '||', [ '==', 'y', 'ZERO' ], [ '==', 'x', 'ONE' ] ], [ [ ret => 'ONE' ] ] ],
-        [ if  => [ '||', [ isnan => 'x' ],      [ isnan => 'y' ] ],     [ [ ret => 'NAN' ] ] ],
-        [ if  => [ '==', 'x', 'ZERO' ], [ [ ret => [ select => [ '>', 'y', 'ZERO' ], 'ZERO', 'INF' ] ] ] ],
-        [ if  => [ '&&', [ '<', 'x', 'ZERO' ], [ '!=', [ floor => 'y' ], 'y' ] ], [ [ ret => 'NAN' ] ] ],
+
+        # C99 Annex F: pow(x, +-0) and pow(1, y) are 1 even for nan, and so is
+        # pow(-1, +-inf).
+        [
+            if => [
+                '||',
+                [ '||', [ '==', 'y', 'ZERO' ], [ '==', 'x',             'ONE' ] ],
+                [ '&&', [ '==', 'x', 'MONE' ], [ '==', [ fabs => 'y' ], 'INF' ] ]
+            ],
+            [ [ ret => 'ONE' ] ]
+        ],
+        [ if  => [ '||', [ isnan => 'x' ], [ isnan => 'y' ] ], [ [ ret => 'NAN' ] ] ],
+        [ set => 'h', [ '*', 'y', 'HALF' ] ],    # y is an odd integer when y is one and y / 2 is not
+        [
+            if => [ '==', 'x', 'ZERO' ],
+            [
+                [
+                    if => [ '&&', [ '==', [ floor => 'y' ], 'y' ], [ '!=', [ floor => 'h' ], 'h' ] ],
+                    [
+                        [
+                            ret => [
+                                select => [ '>', 'y', 'ZERO' ],
+                                [ if_x_negative => 'x', 'NZERO', 'ZERO' ],
+                                [ if_x_negative => 'x', 'NINF',  'INF' ]
+                            ]
+                        ]
+                    ],
+                    [ [ ret => [ select => [ '>', 'y', 'ZERO' ], 'ZERO', 'INF' ] ] ]
+                ]
+            ]
+        ],
+        [
+            if => [ '&&', [ '&&', [ '<', 'x', 'ZERO' ], [ '!=', 'x', 'NINF' ] ], [ '!=', [ floor => 'y' ], 'y' ] ],
+            [ [ ret => 'NAN' ] ]
+        ],
         [ set => 'ax', [ fabs => 'x' ] ],
         [
             if => [ '==', 'ax', 'INF' ],
@@ -279,9 +316,11 @@ sub _functions ($t) {
         [
             if => [ '<', 'x', 'ZERO' ],
             [
-                [ if  => [ '!=', [ floor => 'y' ], 'y' ], [ [ ret => 'NAN' ] ] ],
-                [ set => 'h',                             [ '*', 'y', 'HALF' ] ],
-                [ if  => [ '!=', [ floor => 'h' ], 'h' ], [ [ set => 'r', [ '-', 'ZERO', 'r' ] ] ] ],
+                [ set => 'h', [ '*', 'y', 'HALF' ] ],
+                [
+                    if => [ '&&', [ '==', [ floor => 'y' ], 'y' ], [ '!=', [ floor => 'h' ], 'h' ] ],
+                    [ [ set => 'r', [ neg => 'r' ] ] ]
+                ],
             ]
         ],
         [ ret => 'r' ],
@@ -290,7 +329,7 @@ sub _functions ($t) {
 }
 
 my %ARGS    = (exp  => ['x'], log => ['x'], sin => ['x'], cos => ['x'], atan2 => [ 'y', 'x' ], pow => [ 'x', 'y' ]);
-my %LITERAL = (ZERO => 0, HALF => 0.5, QUARTER => 0.25, ONE => 1, TWO => 2, THREE => 3, FOUR => 4);
+my %LITERAL = (ZERO => 0, MONE => -1, HALF => 0.5, QUARTER => 0.25, ONE => 1, TWO => 2, THREE => 3, FOUR => 4);
 
 # ---- rendering ----
 
@@ -309,6 +348,7 @@ sub _c_const ($t, $name) {
     return $t eq 'f' ? '(-__int_as_float(0x7f800000))' : '(-__longlong_as_double(0x7ff0000000000000LL))'
         if $name eq 'NINF';
     return $t eq 'f' ? '__int_as_float(0x7fffffff)' : '__longlong_as_double(0x7fffffffffffffffLL)' if $name eq 'NAN';
+    return $t eq 'f' ? '(-0.0f)'                    : '(-0.0)'                                     if $name eq 'NZERO';
     my $v = $LITERAL{$name} // $CONST{$t}{$name} // Carp::confess("unknown constant $name");
     my $s = sprintf($t eq 'f' ? '%.9g' : '%.17g', $v);
     $s .= '.0' unless $s =~ /[.e]/;
@@ -320,6 +360,7 @@ sub _c_expr ($t, $e) {
     return $e =~ /\A[A-Z]/ ? _c_const($t, $e) : $e unless ref $e;
     my ($op, @a) = @$e;
     return '(' . _c_expr($t, $a[0]) . " $op " . _c_expr($t, $a[1]) . ')' if $op =~ /\A(?:[-+*\/<>]|[<>=!]=|&&|\|\|)\z/;
+    return '(-' . _c_expr($t, $a[0]) . ')'                               if $op eq 'neg';
     return $fn->('floor') . '(' . _c_expr($t, $a[0]) . ')'               if $op eq 'floor';
     return $fn->('fabs') . '(' . _c_expr($t, $a[0]) . ')'                if $op eq 'fabs';
     return $fn->('ldexp') . '(' . _c_expr($t, $a[0]) . ', (int)' . _c_expr($t, $a[1]) . ')' if $op eq 'ldexp';
@@ -376,19 +417,23 @@ sub _pl_const ($t, $name) {
     return '$PerCUDA::Math::INF'    if $name eq 'INF';
     return '(-$PerCUDA::Math::INF)' if $name eq 'NINF';
     return '$PerCUDA::Math::NAN'    if $name eq 'NAN';
+    return '$PerCUDA::Math::NZERO'  if $name eq 'NZERO';
     my $v = $LITERAL{$name} // $CONST{$t}{$name} // Carp::confess("unknown constant $name");
     my $s = sprintf('%.17g', $v);
     return $s =~ /[.e]/ ? $s : "$s.0";
 }
 
 sub _pl_expr ($t, $e) {
-    my $round = $t eq 'f' ? sub ($code) { "unpack('f', pack('f', $code))" } : sub ($code) { "($code)" };
+
+    # doubles are rounded too: perl does + - * on integral values as 64-bit integers
+    my $round = sub ($code) { "unpack('$t', pack('$t', $code))" };
     return $e =~ /\A[A-Z]/ ? _pl_const($t, $e) : "\$$e" unless ref $e;
     my ($op, @a) = @$e;
     return $round->(_pl_expr($t, $a[0]) . " $op " . _pl_expr($t, $a[1]))   if $op =~ /\A[-+*\/]\z/;
     return '(' . _pl_expr($t, $a[0]) . " $op " . _pl_expr($t, $a[1]) . ')' if $op =~ /\A(?:[<>]|[<>=!]=|&&|\|\|)\z/;
-    return 'POSIX::floor(' . _pl_expr($t, $a[0]) . ')'                                        if $op eq 'floor';
-    return 'abs(' . _pl_expr($t, $a[0]) . ')'                                                 if $op eq 'fabs';
+    return '(-' . _pl_expr($t, $a[0]) . ')'            if $op eq 'neg';    # -0.0 survives: values here are NVs
+    return 'POSIX::floor(' . _pl_expr($t, $a[0]) . ')' if $op eq 'floor';
+    return 'abs(' . _pl_expr($t, $a[0]) . ')'          if $op eq 'fabs';
     return $round->('POSIX::ldexp(' . _pl_expr($t, $a[0]) . ', ' . _pl_expr($t, $a[1]) . ')') if $op eq 'ldexp';
     return '(' . _pl_expr($t, $a[0]) . ' != ' . _pl_expr($t, $a[0]) . ')'                     if $op eq 'isnan';
     return
@@ -420,8 +465,9 @@ sub _pl_stmts ($t, $stmts, $ind) {
     return $out;
 }
 
-our $INF = 9**9**9;
-our $NAN = -sin($INF);
+our $INF   = 9**9**9;
+our $NAN   = -sin($INF);
+our $NZERO = unpack 'd', pack 'Q', 1 << 63;
 
 sub signbit ($v) { return unpack('Q', pack('d', $v)) >> 63 }
 
@@ -475,9 +521,14 @@ define exactly. Each one is a single syntax tree, rendered as CUDA C++ for
 the GPU and as Perl that rounds every operation as the GPU does, so the two
 engines give bit for bit identical results.
 
-They are accurate to a few ulp. Arguments of C<sin> and C<cos> beyond about
-1e5 (single precision) or 1e9 (double precision) lose precision, identically
-on both engines.
+Measured against a long double reference, the errors are about 1 ulp for
+C<exp>, 3 ulp for C<log> and C<atan2>, and 2 ulp for C<sin> and C<cos> for
+arguments up to about 1.3e4 (single precision) or 2e8 (double precision);
+beyond that they lose precision, identically on both engines. The error of
+C<pow> grows with the magnitude of C<y * log(x)>: about 3 ulp for moderate
+results, but up to about 6 ulp (single) and 26 ulp (double) for results close
+to overflow. Special values follow C99 Annex F (for example C<pow(-0, 3)> is
+-0, C<pow(-1, inf)> is 1 and C<atan2(-0, 1)> is -0).
 
 =head1 FUNCTIONS
 

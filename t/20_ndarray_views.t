@@ -52,6 +52,13 @@ for my $engine (ndarray_engines()) {
         my $plane = zeroes(long, 3, 2);
         $grid->get(into => $plane);
         is $plane->unpdl, [ [ 1, 2, 3 ], [ 4, 5, 6 ] ], 'get(into => ndarray) of 2 dimensions';
+
+        # a view of other dims would be reshaped and detached from its parent
+        my $parent = zeroes(float, 8);
+        like dies { $array->get(into => $parent->slice('0:1')) },
+            qr/PerCUDA: into must have the dims of the array \[3\] or be empty, not \[2\] at $here/,
+            'get(into => a view of other dims) dies';
+        is $parent->unpdl, [ (0) x 8 ], 'and leaves the parent alone';
     };
 
     subtest "$engine: get(into => ndarray) wants the matching type" => sub {

@@ -88,7 +88,11 @@ CUDA
 # Returns (value, index); index is -1 for an empty array.
 sub replay ($values, $op, $type, $round) {
     my $f32 = $round && $type eq 'f';
-    my $add = $f32 ? sub ($x, $y) { unpack 'f', pack 'f', $x + $y } : sub ($x, $y) { $x + $y };
+    my $f64 = $round && $type eq 'd';    # integral doubles add as exact 64-bit integers in perl
+    my $add =
+          $f32 ? sub ($x, $y) { unpack 'f', pack 'f', $x + $y }
+        : $f64 ? sub ($x, $y) { unpack 'd', pack 'd', $x + $y }
+        :        sub ($x, $y) { $x + $y };
     my $better =
           $op eq 'sum' ? undef
         : $op =~ /min/ ? sub ($v, $acc) { $v < $acc || ($acc != $acc && $v == $v) }

@@ -59,13 +59,16 @@ sub out_of_range ($name, $line, $thread, $axis, $index, $size) {
 # when given, names the argument it belongs to. Keeps the context of the call.
 sub attempt ($what, $code) {
     my $want = wantarray;
-    my @result;
-    my $ok = eval {
-        if   ($want) { @result    = $code->() }
-        else         { $result[0] = $code->() }
-        1;
-    };
-    my $error = $@;
+    my (@result, $ok, $error);
+    {
+        local $@;    # the caller's $@ stays; the error is kept in $error
+        $ok = eval {
+            if   ($want) { @result    = $code->() }
+            else         { $result[0] = $code->() }
+            1;
+        };
+        $error = $@;
+    }
     rethrow($error, $what) unless $ok;
     return $want ? @result : $result[0];
 }

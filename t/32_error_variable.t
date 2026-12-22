@@ -41,6 +41,16 @@ sub k ($in, $out) { my $i = thread_index(); $out->[$i] = $in->[$i] }
 keeps "new (engine => $_)" => sub { PerCUDA->new(source => \&k, engine => $_) }
     for both_engines();
 
+# runs and device array operations go through PerCUDA::Engine::attempt
+for my $engine (both_engines()) {
+    my $runner = PerCUDA->new(source => \&k, engine => $engine);
+    keeps "run (engine => $engine)" => sub { $runner->run(in => [ 1, 2, 3 ], out => [ 0, 0, 0 ]) };
+    my $array = $runner->array([ 1, 2, 3 ], type => 'float');
+    keeps "array->set (engine => $engine)"  => sub { $array->set([ 4, 5, 6 ]) };
+    keeps "array->fill (engine => $engine)" => sub { $array->fill(0) };
+    keeps "array->get (engine => $engine)"  => sub { $array->get };
+}
+
 # the error of a bad call is still reported, not the old $@
 eval { die "boom\n" };
 like dies { PerCUDA::configure(engine => 'nope') },

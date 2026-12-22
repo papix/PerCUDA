@@ -1,5 +1,6 @@
 package PerCUDA::Array;
 use v5.40;
+use B             ();
 use Carp          ();
 use Scalar::Util  qw(blessed looks_like_number);
 use PerCUDA::Data qw(is_ndarray ndarray_has_type pdl_type type_name);
@@ -32,6 +33,15 @@ sub get ($self, %args) {
                     . ' ndarray, not a '
                     . $into->type . ' one)')
                 unless ndarray_has_type($into, $self->{type});
+
+            # only an empty ndarray is reshaped: reshaping a view would detach
+            # it from its parent, and the contents would be lost silently
+            my @have = reverse $into->dims;
+            Carp::croak('PerCUDA: into must have the dims of the array ['
+                    . join(', ', @{ $self->{dims} })
+                    . '] or be empty, not ['
+                    . join(', ', @have) . ']')
+                if $into->nelem && join(',', @have) ne join(',', @{ $self->{dims} });
         }
         else {
             Carp::croak('PerCUDA: into must be a nested array reference or an ndarray of the matching type')
@@ -55,7 +65,16 @@ sub set ($self, $data) {
 # Sets every element to $value (converted to the array's type).
 sub fill ($self, $value) {
     Carp::croak('PerCUDA: fill needs a number') unless defined $value && !ref $value && looks_like_number($value);
-    $self->{owner}->array_fill($self, 0 + $value);    # a number on both engines, not a string like "1.50"
+
+    # A number on both engines, not a string like "1.50". Arithmetic would
+    # turn -0.0 into 0 (perl multiplies zeros as integers), so only a string
+    # is converted by it, and a zero keeps the sign it was written with.
+    my $number = $value;
+    if (B::svref_2object(\$value)->FLAGS & B::SVp_POK()) {
+        $number = 0 + $value;
+        $number = unpack 'd', pack 'Q', 1 << 63 if $number == 0 && $value =~ /\A\s*-/;
+    }
+    $self->{owner}->array_fill($self, $number);
     return $self;
 }
 
@@ -122,7 +141,8 @@ PerCUDA::Array - Array kept with an engine between runs
 
 =head1 DESCRIPTION
 
-Created by L<PerCUDA/"array(...)">. See there for how runs use it.
+Created by C<< $runner->array >> (see L<PerCUDA/METHODS>, also for how runs
+use it) or C<PerCUDA::array>.
 
 =head1 METHODS
 
@@ -132,13 +152,14 @@ Created by L<PerCUDA/"array(...)">. See there for how runs use it.
 
 Copies the contents back to Perl, as a new nested array or into the given
 nested array or ndarray. An ndarray must have the matching type (C<long> for
-C<int>, C<float>, C<double>), or C<get> dies; a view (a slice, a transposed
+C<int>, C<float>, C<double>) and either the array's dims or no elements (an
+empty ndarray is reshaped), or C<get> dies; a view (a slice, a transposed
 ndarray) is filled in place, so its parent changes.
 
 =item C<< $array->set($nested_or_ndarray) >>
 
 Replaces the contents with a nested array or ndarray of the same dims,
-converted as by L<PerCUDA/"array(...)">. Runners that use the array see the new
+converted as by C<< $runner->array >>. Runners that use the array see the new
 contents at their next run. Returns the array. A nested array must be
 rectangular (a ragged one dies, naming the row), and an ndarray must not hold
 PDL bad values, which are not supported.
@@ -165,7 +186,7 @@ data. Everything is done in order, so the next run or C<get> sees the result.
 =item C<< $array->sum >>, C<< $array->min >>, C<< $array->max >>, C<< $array->argmin >>, C<< $array->argmax >>
 
 Reductions over every element, computed by the engine that holds the array
-in a fixed order (see L<PerCUDA/"array(...)">).
+in a fixed order (see C<< $runner->array >> in L<PerCUDA/METHODS>).
 
 =item C<< $array->type >>, C<< $array->dims >>, C<< $array->engine >>
 

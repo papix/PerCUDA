@@ -18,6 +18,9 @@ my %TYPE  = (i => 'i32', f => 'f32', d => 'f64');
 my %SIZE  = (i => 4,     f => 4,     d => 8);
 my %BLOCK = (1 => [ 256, 1, 1 ], 2 => [ 32, 8, 1 ], 3 => [ 32, 4, 2 ]);    # CUDA x, y, z
 
+# CUDA's limit of gridDim.y and gridDim.z (x allows 2**31 - 1)
+my $MAX_GRID_YZ = 65535;
+
 sub init ($self) {
     return PerCUDA::Engine::guard(sub { $self->_init });
 }
@@ -319,22 +322,41 @@ sub _run ($self, @values) {
         $err = $self->_buffer('check', 8 * 4);
         $err->fill(0);
     }
-    my @kernel_args = map {
-        my $p = $_;
-              $p->{kind} eq 'error'  ? $err
-            : $p->{kind} eq 'array'  ? $buf{ $p->{arg} }
-            : $p->{kind} eq 'scalar' ? [ $TYPE{ $p->{type} } => _scalar_arg($p->{type}, $values[ $p->{arg} ]) ]
-            : $p->{kind} eq 'size'   ? [ i32                 => $grid->[ $p->{axis} ] ]
-            :                          [ i32 => $layout->{arrays}{ $p->{arg} }{dims}[ $p->{axis} ] ];
-    } @{ $self->{params} };
+    my $dim = $self->{dim};
 
     # the last Perl axis runs along CUDA's x axis (see PerCUDA::CodeGen::CUDA)
-    my $dim    = $self->{dim};
     my @block  = @{ $BLOCK{$dim} };
     my @cuda   = map { $_ < $dim ? $grid->[ $dim - 1 - $_ ] : 1 } 0 .. 2;
     my @blocks = map { int(($cuda[$_] + $block[$_] - 1) / $block[$_]) } 0 .. 2;
-    $self->_launch($self->{kernel}, $PerCUDA::CodeGen::CUDA::KERNEL_NAME, \@kernel_args, [ @blocks, @block, 0 ])
-        unless grep { $_ == 0 } @blocks;
+    unless (grep { $_ == 0 } @blocks) {
+
+        # gridDim.y and gridDim.z are limited to $MAX_GRID_YZ: a larger grid
+        # is launched in chunks, each told its block offset along y and z
+        # (Perl axes $dim-2 and $dim-3; see PerCUDA::Analyzer::kernel_params)
+        for (my $oz = 0; $oz < $blocks[2]; $oz += $MAX_GRID_YZ) {
+            my $nz = $blocks[2] - $oz;
+            $nz = $MAX_GRID_YZ if $nz > $MAX_GRID_YZ;
+            for (my $oy = 0; $oy < $blocks[1]; $oy += $MAX_GRID_YZ) {
+                my $ny = $blocks[1] - $oy;
+                $ny = $MAX_GRID_YZ if $ny > $MAX_GRID_YZ;
+                my @offset = ($oy, $oz);    # CUDA y, z
+                my @kernel_args = map {
+                    my $p = $_;
+                    $p->{kind} eq 'error'       ? $err
+                        : $p->{kind} eq 'array' ? $buf{ $p->{arg} }
+                        : $p->{kind} eq 'scalar'
+                        ? [ $TYPE{ $p->{type} } => _scalar_arg($p->{type}, $values[ $p->{arg} ]) ]
+                        : $p->{kind} eq 'size'   ? [ i32 => $grid->[ $p->{axis} ] ]
+                        : $p->{kind} eq 'offset' ? [ i32 => $offset[ $dim - 2 - $p->{axis} ] ]
+                        :                          [ i32 => $layout->{arrays}{ $p->{arg} }{dims}[ $p->{axis} ] ];
+                } @{ $self->{params} };
+                $self->_launch(
+                    $self->{kernel}, $PerCUDA::CodeGen::CUDA::KERNEL_NAME,
+                    \@kernel_args,   [ $blocks[0], $ny, $nz, @block, 0 ]
+                );
+            }
+        }
+    }
 
     # check => 1: report a bad access before anything is copied back
     if ($err) {
