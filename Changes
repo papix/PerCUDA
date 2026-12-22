@@ -2,6 +2,26 @@ Revision history for Perl extension PerCUDA
 
 {{$NEXT}}
 
+    - && and || with an operand that has a side effect gave 0 or 1 instead
+      of the deciding operand (7 || $k++ was 1); the left operand is now
+      evaluated once and the value is Perl's, on both engines
+    - A power of two int literals (2 ** 32, 10 ** 10, 1.0 / 2 ** 32) is
+      evaluated exactly instead of wrapping at 32 bits; powers of variables
+      still wrap
+    - $x =~ 5 was read as $x = ~5; =~ and !~ are now rejected
+    - A constant (constant => { NAME => ... } or use constant) from 2**31
+      to 2**32 - 1 wraps to a negative int like the same literal, instead
+      of becoming a saturating float; -2**31 is an int as well
+    - The types of untyped parameters are inferred by symbol: a my variable
+      named like a parameter no longer turns the parameter into an int
+    - A scalar compared with the thread index, a grid size or a loop
+      counter (return if $i >= $n) is an int, so n = 16777217 stays exact,
+      unless it is used with a float literal, a division, a power or a math
+      function
+    - my with a statement modifier (my $x = 5 if $i > 2) is rejected with a
+      clear message, and the "deeper than 3 dimensions" error names the
+      array
+
 v0.0.1 2026-12-06T14:09:11Z
 
     - First release to CPAN: a rebuild of the 2013 prototype for Perl 5.40

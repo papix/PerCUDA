@@ -403,10 +403,16 @@ sub _bin ($self, $e) {
     if ($op eq '&' || $op eq '|' || $op eq '^') {
         return '(' . $self->_cast('i', $l) . " $op " . $self->_cast('i', $r) . ')';
     }
-    if (($op eq '||' || $op eq '&&') && is_pure($e)) {
+    if ($op eq '||' || $op eq '&&') {
 
         # Perl returns the deciding operand, not a boolean
-        my ($lc, $lt, $rt) = ($self->_expr($l), $self->_cast($type, $l), $self->_cast($type, $r));
+        my ($lt, $rt) = ($self->_cast($type, $l), $self->_cast($type, $r));
+        if (!is_pure($l)) {    # the left operand is evaluated once, whatever it changes
+            my $ref = 'percuda_ref' . $self->{an}->new_id;
+            my $body = $op eq '||' ? "$ref ? $ref : $rt" : "$ref ? $rt : $ref";
+            return "([&]() -> $CTYPE{$type} { $CTYPE{$type} $ref = $lt; return $body; }())";
+        }
+        my $lc = $self->_expr($l);
         return $op eq '||' ? "($lc ? $lt : $rt)" : "($lc ? $rt : $lt)";
     }
     if ($type eq 'i' && ($op eq '+' || $op eq '-' || $op eq '*')) {

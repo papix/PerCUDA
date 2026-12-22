@@ -39,7 +39,7 @@ subtest 'an expression may not change a variable it uses elsewhere' => sub {
             [ '$x = $x + 1; $o->[$i] = $x;',                        4 ],
             [ '$x += $x; $o->[$i] = $x;',                           6 ],
             [ '$o->[$i] = $x++;',                                   3 ],
-            [ '$o->[$i] = $x++ && $x;',                             1 ],
+            [ '$o->[$i] = $x++ && $x;',                             4 ],
             [ '$o->[$i] = ($x = $a->[$i]) ? $x : 0;',               2 ],
             [ '$o->[$i] = $x > 2 ? ($x = 8) : $x;',                 8 ],
             [ '$o->[$i] = $a->[$i]; $o->[$i] = $o->[$i] * 2 + $x;', 7 ],

@@ -741,7 +741,9 @@ in addition to those of the sub's package (C<use constant NAME => ...>),
 which a kernel sub sees as barewords; C<constant> takes precedence. Each
 C<NAME> (or C<$NAME>) in the kernel is replaced by the number: an integer in
 32-bit range becomes an int literal, anything else a float literal (of the
-C<precision>). A different value compiles a different kernel.
+C<precision>); an integer from 2**31 to 2**32 - 1 wraps around to a negative
+int, exactly as the same literal in the kernel does. A different value
+compiles a different kernel.
 
 =item C<engine>: C<gpu> or C<perl>. When omitted, C<$ENV{PERCUDA_ENGINE}>
 if set and not empty (as Taichi's C<TI_ARCH>; a value other than C<gpu> or
@@ -1025,7 +1027,13 @@ A kernel sub needs no types: each parameter without one gets a default.
 Arrays are C<float> (C<double> with C<< precision => 'double' >>), and so are
 scalars, except those used where CUDA needs an integer, which are C<int>: in
 an array index, as an operand of C<%> or a bit operation, as an argument of
-C<random()>, as the bound of a loop over an int, or as a C<size>. Single
+C<random()>, as the bound of a loop over an int, or as a C<size>. A scalar
+that is compared with an int expression made of the thread index, the grid
+size and loop counters (C<return if $i E<gt>= $n>) is an C<int> as well, so
+that a large value stays exact, unless it is also used in arithmetic with a
+float literal, in a division or power or in a math function. Parameters are
+told apart from variables of the kernel by scope, not by name: a C<my $s>
+that has the name of a parameter does not change the parameter's type. Single
 precision is the default because consumer GPUs run C<double> many times
 slower. C<< $runner->arguments >> lists the types in use. Give the others in
 C<< argument => [ name => type, ... ] >> (any order, any subset), or all of
@@ -1184,7 +1192,11 @@ what other threads see.
 
 =item * Operators: C<+ - * / % **>, C<++ -->,
 C<& | ^ ~ << E<gt>E<gt>>, C<&& || ! and or not>, C<< == != < > <= >= >>,
-C<?:> and assignment operators. An expression may not change a variable or
+C<?:> and assignment operators. As in Perl, C<&&> and C<||> (also C<and> and
+C<or>) give the deciding operand, not 0 or 1, whatever the operands change
+(C<7 || $k++> is 7); the left operand is evaluated once. The regex operators
+C<=~> and C<!~> are rejected, and so is C<my> with a statement modifier
+(C<my $x = 5 if $i E<gt> 2>, undefined in Perl). An expression may not change a variable or
 an array in one operand and use it in another (C<$x + $x++>, C<atan2($y++, $y)>),
 since the GPU evaluates operands in no defined order; C<&& || and or> and the
 condition of C<?:> come first, and an assignment may use its own target on
@@ -1201,7 +1213,10 @@ C<constant>, or from C<use constant> in the package of a kernel sub.
 C<atan2($y, $x)>, and POSIX's C<floor> and C<ceil>. As on the GPU, C<sqrt>
 of a negative number is nan and C<log> of 0 is -inf instead of an error.
 C<**> with an integer exponent is repeated multiplication (identical on both
-engines in every mode); with another exponent it is C<pow>.
+engines in every mode); with another exponent it is C<pow>. A power of two
+integer literals (C<2 ** 32>, C<10 ** 10>) is evaluated by the compiler to
+its exact value, as Perl does: a float literal when it does not fit in an int.
+A power with a variable base wraps at 32 bits like any int arithmetic.
 
 =item * C<random($seed, $k1, $k2, $k3)> (1 to 4 integer arguments): a uniform
 random number in [0, 1), with 24 random bits in single and 53 in double
