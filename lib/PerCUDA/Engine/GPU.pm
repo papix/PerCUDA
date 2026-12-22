@@ -69,8 +69,11 @@ sub context_available ($class, $device = 0) {
             unless CUDA::DriverAPI->can('device');
         CUDA::DriverAPI->device($device);
     } // do {
-        my $err = $@;
-        $UNAVAILABLE{$device} = blessed $err && $err->can('message') ? $err->message : "$err" =~ s/\s+\z//r;
+        my $err     = $@;
+        my $message = blessed $err && $err->can('message') ? $err->message : "$err";
+        $message =~ s/ at \S+ line \d+\.?\s*\z//;    # as Engine::rethrow: not where perl died
+        $message =~ s/\s+\z//;
+        $UNAVAILABLE{$device} = $message;
         undef;
     };
 }

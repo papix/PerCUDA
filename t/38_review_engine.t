@@ -126,4 +126,12 @@ subtest 'ndarrays of types the driver does not know' => sub {
     ref_is PerCUDA::Data::driver_ndarray($f), $f, 'supported types are passed as they are';
 };
 
+subtest 'the no usable GPU error does not name where perl died' => sub {
+    sub k : GPU ($a) { my $i = thread_index(); $a->[$i] = 1 }
+    my $err = dies { PerCUDA->new(source => \&k, engine => 'gpu', device => 99) };
+    like $err,   qr/\APerCUDA: no usable GPU \(device 99\): \S/, 'the error';
+    unlike $err, qr/GPU\.pm line \d+/,                           'without the location inside PerCUDA';
+    like $err,   qr/ at \S*38_review_engine\.t line \d+/,        'it points at the caller';
+};
+
 done_testing;
