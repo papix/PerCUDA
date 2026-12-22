@@ -98,13 +98,13 @@ sub walk ($node, $cb) {
 #  { key => 1 for the thread index and grid size variables }).
 sub _variable_keys ($ast) {
     my (%key, %declared, %grid);
-    my @scopes = ({});
-    my $count  = 0;
+    my @scopes  = ({});
+    my $count   = 0;
     my $declare = sub ($node, $name, $is_grid = 0) {
         my $k = "$name#" . $count++;
-        $scopes[-1]{$name} = $k;
+        $scopes[-1]{$name}         = $k;
         $declared{ refaddr $node } = $k;
-        $grid{$k} = 1 if $is_grid;
+        $grid{$k}                  = 1 if $is_grid;
         return;
     };
     my $lookup = sub ($name) {
@@ -124,28 +124,28 @@ sub _variable_keys ($ast) {
         my $t = $n->{t} // '';
         if ($t eq 'var' || $t eq 'elem') {
             $key{ refaddr $n } = $lookup->($n->{name});
-            $visit->( $n->{idx} );
+            $visit->($n->{idx});
         }
         elsif ($t eq 'my') {
-            $visit->( $n->{init} );
+            $visit->($n->{init});
             $declare->($n, $n->{name});
         }
         elsif ($t eq 'index') {
             $declare->($n, $_, 1) for @{ $n->{names} };
         }
         elsif ($t eq 'block') {
-            $scoped->( $n->{body} );
+            $scoped->($n->{body});
         }
         elsif ($t eq 'if') {
-            for my $c (@{ $n->{conds} }) { $visit->( $c->[0] ); $visit->( $c->[1] ) }
-            $visit->( $n->{else} );
+            for my $c (@{ $n->{conds} }) { $visit->($c->[0]); $visit->($c->[1]) }
+            $visit->($n->{else});
         }
         elsif ($t eq 'foreach') {
-            $visit->( $n->{from} );
-            $visit->( $n->{to} );
+            $visit->($n->{from});
+            $visit->($n->{to});
             push @scopes, {};
             $declare->($n, $n->{name});
-            $visit->( $n->{body} );
+            $visit->($n->{body});
             pop @scopes;
         }
         elsif ($t eq 'for') {
@@ -210,7 +210,7 @@ sub infer_types ($ast, $names, $real, $int_names = {}) {
                 my $i = $declared->{ refaddr $n->{init} };
                 return unless $init && $init->{t} eq 'num' && !$init->{float};
                 for ([ $cond->{l}, $cond->{r} ], [ $cond->{r}, $cond->{l} ]) {
-                    $mark->($_->[1]) if $_->[0]{t} eq 'var' && $key_of->( $_->[0] ) eq $i;
+                    $mark->($_->[1]) if $_->[0]{t} eq 'var' && $key_of->($_->[0]) eq $i;
                 }
             }
         }
@@ -223,7 +223,7 @@ sub infer_types ($ast, $names, $real, $int_names = {}) {
         $ast,
         sub ($n) {
             push @{ $assigned{ $declared->{ refaddr $n } } }, $n->{init} if $n->{t} eq 'my' && $n->{init};
-            push @{ $assigned{ $key_of->( $n->{lhs} ) } }, $n->{rhs}
+            push @{ $assigned{ $key_of->($n->{lhs}) } }, $n->{rhs}
                 if $n->{t} eq 'assign' && $n->{lhs}{t} eq 'var' && $n->{op} =~ /\A(?:[-+*]?=)\z/;
         }
     );
@@ -247,10 +247,10 @@ sub infer_types ($ast, $names, $real, $int_names = {}) {
                 my $k = $key_of->($x);
                 ($grid->{$k} || $loop{$k}) ? ($has = 1) : ($ok = 0);
             }
-            elsif ($t eq 'num')                                           { $ok = 0 if $x->{float} }
+            elsif ($t eq 'num')                                          { $ok = 0 if $x->{float} }
             elsif ($t eq 'bin' && $x->{op} =~ /\A(?:[-+*%&|^]|<<|>>)\z/) { $check->($x->{l}); $check->($x->{r}) }
             elsif ($t eq 'un' && $x->{op} =~ /\A[-~]\z/)                 { $check->($x->{e}) }
-            else                                                          { $ok = 0 }
+            else                                                         { $ok = 0 }
         };
         $check->($e);
         return $has && $ok;
@@ -260,11 +260,14 @@ sub infer_types ($ast, $names, $real, $int_names = {}) {
     $float_through = sub ($e) {
         return unless $e;
         my $t = $e->{t};
-        if ($t eq 'var') { $float_use{ $key_of->($e) } = 1 }
-        elsif ($t eq 'bin' && $e->{op} =~ /\A(?:[-+*\/]|\*\*)\z/) { $float_through->($e->{l}); $float_through->($e->{r}) }
-        elsif ($t eq 'un' && $e->{op} eq '-')                      { $float_through->($e->{e}) }
-        elsif ($t eq 'cond')                                       { $float_through->($e->{a}); $float_through->($e->{b}) }
-        elsif ($t eq 'call')                                       { $float_through->($_) for @{ $e->{args} } }
+        if    ($t eq 'var') { $float_use{ $key_of->($e) } = 1 }
+        elsif ($t eq 'bin' && $e->{op} =~ /\A(?:[-+*\/]|\*\*)\z/) {
+            $float_through->($e->{l});
+            $float_through->($e->{r});
+        }
+        elsif ($t eq 'un' && $e->{op} eq '-') { $float_through->($e->{e}) }
+        elsif ($t eq 'cond')                  { $float_through->($e->{a}); $float_through->($e->{b}) }
+        elsif ($t eq 'call')                  { $float_through->($_) for @{ $e->{args} } }
         return;
     };
     walk(
@@ -274,8 +277,8 @@ sub infer_types ($ast, $names, $real, $int_names = {}) {
             my @operands =
                   $t eq 'bin' && $n->{op} =~ /\A(?:[-+*\/<>]|\*\*|<=|>=|==|!=)\z/ ? @$n{qw(l r)}
                 : $t eq 'call'                                                    ? @{ $n->{args} }
-                : $t eq 'assign' ? $n->{rhs}
-                :                  ();
+                : $t eq 'assign'                                                  ? $n->{rhs}
+                :                                                                   ();
             my $source = ($t eq 'bin' && ($n->{op} eq '/' || $n->{op} eq '**'))
                 || ($t eq 'call' && $n->{name} ne 'int' && $n->{name} ne 'abs' && $n->{name} ne 'random');
             walk($n, sub ($m) { $source = 1 if $m->{t} eq 'num' && $m->{float} }) unless $source;
@@ -285,22 +288,18 @@ sub infer_types ($ast, $names, $real, $int_names = {}) {
                     my $collect;
                     $collect = sub ($e) {
                         my $et = $e->{t};
-                        if    ($et eq 'var')                                        { $weak{ $key_of->($e) } = 1 }
-                        elsif ($et eq 'bin' && $e->{op} =~ /\A[-+*]\z/)             { $collect->($e->{l}); $collect->($e->{r}) }
-                        elsif ($et eq 'un' && $e->{op} eq '-')                      { $collect->($e->{e}) }
+                        if    ($et eq 'var')                            { $weak{ $key_of->($e) } = 1 }
+                        elsif ($et eq 'bin' && $e->{op} =~ /\A[-+*]\z/) { $collect->($e->{l}); $collect->($e->{r}) }
+                        elsif ($et eq 'un' && $e->{op} eq '-')          { $collect->($e->{e}) }
                     };
-                    $collect->( $_->[1] ) if $counter->( $_->[0] );
+                    $collect->($_->[1]) if $counter->($_->[0]);
                 }
             }
         }
     );
     my %array;
     walk($ast, sub ($n) { $array{ $key_of->($n) } = 1 if $n->{t} eq 'elem' });
-    return {
-        map {
-            $_ => (!$array{$_} && ($int{$_} || ($weak{$_} && !$float_use{$_})) ? 'i' : $real)
-        } @$names
-    };
+    return { map { $_ => (!$array{$_} && ($int{$_} || ($weak{$_} && !$float_use{$_})) ? 'i' : $real) } @$names };
 }
 
 # Number of grid axes the kernel declares with my (...) = thread_index()
@@ -420,6 +419,7 @@ sub fold_powers ($node) {
     return if abs($value) >= 9**9**9;
     my $line = $node->{line};
     my %new;
+
     if ($value == -2**31) {    # as the parser reads the literal 2147483648
         %new = (t => 'num', value => $value, float => 0);
     }

@@ -17,13 +17,14 @@ my sub run_double ($source, %args) {
 }
 
 subtest '|| and && with a side effect give the deciding operand' => sub {
-    is run_double('my $k = 0; my $v = 7 || $k++; $o->[$i] = $v;'),                [ 7, 7, 7 ],       '7 || $k++';
-    is run_double('my $k = 5; $o->[$i] = ($k || ($k = 1)) + 0.5;'),                [ 5.5, 5.5, 5.5 ], '($k || ($k = 1)) + 0.5';
-    is run_double('my $k = 0; $o->[$i] = ($k || ($k = 1)) + 0.5;'),                [ 1.5, 1.5, 1.5 ], 'right operand decides';
-    is run_double('my $k = 4; my $v = ($k++ && 2.5); $o->[$i] = $v + $k;'),     [ 7.5, 7.5, 7.5 ], '&& with $k++';
-    is run_double('my $k = 0; my $v = ($k++ && 2.5); $o->[$i] = $v + $k;'),     [ 1, 1, 1 ],       '&& false: the left operand';
-    is run_double('my $k = 3; $o->[$i] = ($k++ || 9) + 0.25;'),                    [ 3.25, 3.25, 3.25 ], '$k++ || 9';
-    is run_double('my $k = 0; my $r = 2.5 || $k++; $o->[$i] = $r + $k;'),         [ 2.5, 2.5, 2.5 ], 'the right side is not run';
+    is run_double('my $k = 0; my $v = 7 || $k++; $o->[$i] = $v;'),          [ 7,   7,   7 ],   '7 || $k++';
+    is run_double('my $k = 5; $o->[$i] = ($k || ($k = 1)) + 0.5;'),         [ 5.5, 5.5, 5.5 ], '($k || ($k = 1)) + 0.5';
+    is run_double('my $k = 0; $o->[$i] = ($k || ($k = 1)) + 0.5;'),         [ 1.5, 1.5, 1.5 ], 'right operand decides';
+    is run_double('my $k = 4; my $v = ($k++ && 2.5); $o->[$i] = $v + $k;'), [ 7.5, 7.5, 7.5 ], '&& with $k++';
+    is run_double('my $k = 0; my $v = ($k++ && 2.5); $o->[$i] = $v + $k;'), [ 1,   1, 1 ], '&& false: the left operand';
+    is run_double('my $k = 3; $o->[$i] = ($k++ || 9) + 0.25;'),             [ 3.25, 3.25, 3.25 ], '$k++ || 9';
+    is run_double('my $k = 0; my $r = 2.5 || $k++; $o->[$i] = $r + $k;'), [ 2.5, 2.5, 2.5 ],
+        'the right side is not run';
 
     my $source = PerCUDA->new(
         engine   => 'perl',
@@ -56,7 +57,8 @@ subtest '** of integer literals has the exact value' => sub {
 
 subtest '=~ and !~ are rejected, not read as = ~' => sub {
     for my $op ('=~', '!~') {
-        like dies { run_double("my \$x = 1; \$x $op 5; \$o->[\$i] = \$x;") }, qr/regular expression matching \(\Q$op\E\) is not supported/,
+        like dies { run_double("my \$x = 1; \$x $op 5; \$o->[\$i] = \$x;") },
+            qr/regular expression matching \(\Q$op\E\) is not supported/,
             "\$x $op 5";
     }
     is run_double('my $x = 1; $x = ~5; $o->[$i] = $x;'), [ (-6) x 3 ], '= ~ with a space still works';
@@ -91,7 +93,7 @@ subtest 'a constant is the same number as its literal' => sub {
     );
 };
 
-sub scale :GPU({ engine => 'perl' }) ($o, $s) {
+sub scale : GPU({ engine => 'perl' }) ($o, $s) {
     my ($i) = thread_index();
     $o->[$i] = $s * 2;
     for my $k (0 .. 1) {
@@ -100,13 +102,13 @@ sub scale :GPU({ engine => 'perl' }) ($o, $s) {
     }
 }
 
-sub bound :GPU({ engine => 'perl', size => 'o' }) ($o, $n) {
+sub bound : GPU({ engine => 'perl', size => 'o' }) ($o, $n) {
     my $i = thread_index();
     return if $i >= $n;
     $o->[$i] = $i + 1;
 }
 
-sub fraction :GPU({ engine => 'perl', size => 'o' }) ($o, $n) {
+sub fraction : GPU({ engine => 'perl', size => 'o' }) ($o, $n) {
     my $i = thread_index();
     return if $i >= $n;
     $o->[$i] = $n * 0.5;
@@ -119,32 +121,32 @@ subtest 'untyped arguments are typed by symbol' => sub {
 };
 
 subtest 'the comparison hint keeps a large int exact' => sub {
-    my $source = 'sub big :GPU({ engine => "perl", size => "o" }) ($o, $n) { my $i = thread_index(); return if $i >= $n; $o->[$i] = 1 }';
+    my $source =
+        'sub big :GPU({ engine => "perl", size => "o" }) ($o, $n) { my $i = thread_index(); return if $i >= $n; $o->[$i] = 1 }';
     my $analyzer_types = PerCUDA::Analyzer::infer_types(
         PerCUDA::Parser->new(source => 'my $i = thread_index(); return if $i >= $n; $o->[$i] = 1;')->parse,
-        ['n'], 'f'
-    );
+        ['n'], 'f');
     is $analyzer_types, { n => 'i' }, 'n is an int';
     my $mixed = PerCUDA::Analyzer::infer_types(
         PerCUDA::Parser->new(source => 'my $i = thread_index(); return if $i >= $n; $o->[$i] = $n / 2;')->parse,
-        ['n'], 'f'
-    );
+        ['n'], 'f');
     is $mixed, { n => 'f' }, 'n in a division is a float';
     my $literal = PerCUDA::Analyzer::infer_types(
         PerCUDA::Parser->new(source => 'my $i = thread_index(); return if $x > 0; $o->[$i] = $x;')->parse,
-        ['x'], 'f'
-    );
+        ['x'], 'f');
     is $literal, { x => 'f' }, 'a comparison with a literal says nothing';
 };
 
 subtest 'my with a statement modifier is rejected' => sub {
     for my $stmt ('my $x = 5 if $i > 2;', 'my $x = 5 unless $i > 2;', 'my $x if $i;') {
-        like dies { run_double("$stmt \$o->[\$i] = 1;") }, qr/my with a statement modifier is not supported at kernel line 1/, $stmt;
+        like dies { run_double("$stmt \$o->[\$i] = 1;") },
+            qr/my with a statement modifier is not supported at kernel line 1/, $stmt;
     }
 };
 
 subtest 'the dimension error names the array' => sub {
-    like dies { run_double('$o->[$i] = $o->[0][0][0][0];') }, qr/arrays deeper than 3 dimensions are not supported \(\$o\) at kernel line 1/;
+    like dies { run_double('$o->[$i] = $o->[0][0][0][0];') },
+        qr/arrays deeper than 3 dimensions are not supported \(\$o\) at kernel line 1/;
 };
 
 done_testing;

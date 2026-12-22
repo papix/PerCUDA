@@ -408,7 +408,7 @@ sub _bin ($self, $e) {
         # Perl returns the deciding operand, not a boolean
         my ($lt, $rt) = ($self->_cast($type, $l), $self->_cast($type, $r));
         if (!is_pure($l)) {    # the left operand is evaluated once, whatever it changes
-            my $ref = 'percuda_ref' . $self->{an}->new_id;
+            my $ref  = 'percuda_ref' . $self->{an}->new_id;
             my $body = $op eq '||' ? "$ref ? $ref : $rt" : "$ref ? $rt : $ref";
             return "([&]() -> $CTYPE{$type} { $CTYPE{$type} $ref = $lt; return $body; }())";
         }

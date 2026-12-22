@@ -456,7 +456,8 @@ sub _postfix ($self) {
             push @idx, $self->_expr;
             $self->_expect(op => ']');
         }
-        Carp::croak("PerCUDA: arrays deeper than 3 dimensions are not supported (\$$tok->{value}) at kernel line $tok->{line}")
+        Carp::croak(
+            "PerCUDA: arrays deeper than 3 dimensions are not supported (\$$tok->{value}) at kernel line $tok->{line}")
             if @idx > 3;
         return @idx
             ? { t => 'elem', name => $tok->{value}, idx => \@idx, line => $tok->{line} }
