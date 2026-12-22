@@ -196,4 +196,62 @@ like dies { runner($kernel, perl_processes => 'many') }, qr/perl_processes must 
             "$type rank $rank in mode $mode keeps -0.0 and nan with perl_processes";
     }
 }
+
+# The rows are dealt out in turn: few rows, fewer rows than processes, one
+# more than the processes, and ranks 1 to 3, against a plain-Perl model of the
+# kernel (a store of x * 100 + y * 10 + z, the missing axes left out).
+subtest 'row counts around the number of processes' => sub {
+    my %kernel = (
+        1 => 'my $x = thread_index(); $out->[$x] = $x * 100 + 7;',
+        2 => 'my ($x, $y) = thread_index(); $out->[$x][$y] = $x * 100 + $y * 10 + 7;',
+        3 => 'my ($x, $y, $z) = thread_index(); $out->[$x][$y][$z] = $x * 100 + $y * 10 + $z;',
+    );
+    my sub model ($rank, @dims) {
+        my $build;
+        $build = sub ($axis, @index) {
+            return $axis == @dims
+                ? (
+                  $rank == 1 ? $index[0] * 100 + 7
+                : $rank == 2 ? $index[0] * 100 + $index[1] * 10 + 7
+                :              $index[0] * 100 + $index[1] * 10 + $index[2]
+                )
+                : [ map { $build->($axis + 1, @index, $_) } 0 .. $dims[$axis] - 1 ];
+        };
+        return $build->(0);
+    }
+    for my $rank (1, 2, 3) {
+        for my $jobs (2, 4) {
+            for my $rows (0, 1, $jobs - 1, $jobs, $jobs + 1, 2 * $jobs + 1, 10) {
+                my @dims = ($rows, (3) x ($rank - 1));
+                my $r    = PerCUDA->new(
+                    engine         => 'perl',
+                    argument       => [ out => 'i' ],
+                    returns        => ['out'],
+                    source         => $kernel{$rank},
+                    size           => \@dims,
+                    perl_processes => $jobs,
+                );
+                my $got = $r->run([]);
+                is $got, model($rank, @dims), "rank $rank, $rows rows, $jobs processes";
+            }
+        }
+    }
+};
+
+# processes never run more than there are rows, and an input that is not
+# written is seen by every worker
+subtest 'rows of an uneven chunk with inputs' => sub {
+    my @in = map {
+        [ map { $_ * 3 + 1 } 1 .. 4 ]
+    } 1 .. 5;
+    my $r = runner('my ($x, $y) = thread_index(); $out->[$x][$y] = $in->[$x][$y] + $x;', perl_processes => 3);
+    is scalar $r->run(\@in, []), [
+        map {
+            my $x = $_;
+            [ map { $_ + $x } @{ $in[$x] } ]
+        } 0 .. $#in
+        ],
+        '5 rows, 3 processes';
+};
+
 done_testing;
