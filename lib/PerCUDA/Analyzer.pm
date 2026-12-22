@@ -335,7 +335,111 @@ sub _resolve ($self) {
     $self->{loops}  = [];
     $self->_resolve_block($self->{ast});
     delete @{$self}{qw(scopes loops)};
+
+    # a name used only for locals of the same name (my $n) leaves the
+    # argument unused
+    my %used;
+    walk($self->{ast}, sub ($n) { $used{ refaddr $n->{sym} } = 1 if $n->{t} eq 'var' });
+    for my $arg (@{ $self->{args} }) {
+        $arg->{kind} = 'unused' if $arg->{kind} eq 'scalar' && !$used{ refaddr $global{ $arg->{name} } };
+    }
+    $self->_check_sequencing;
     return;
+}
+
+# The GPU evaluates the operands of an operator, and the arguments of a
+# function, in no defined order (C++ leaves it undefined when one of them
+# changes a variable that another uses, and NVRTC exploits that), so a kernel
+# must not change a variable (or an array) in one operand and use it in
+# another: $x + $x++ is rejected rather than computed differently. && || and
+# the condition of ?: come first, as in perl; an assignment may use its own
+# target on its right side ($x = $x + 1), and a plain one may even change it
+# there ($o->[$i] = $o->[0] = 1): C++17 completes the right side of = before
+# the store, as perl does.
+sub _check_sequencing ($self) {
+    walk(
+        $self->{ast},
+        sub ($n) {
+            my @full =
+                  $n->{t} eq 'expr'    ? $n->{e}
+                : $n->{t} eq 'my'      ? grep { defined } $n->{init}
+                : $n->{t} eq 'if'      ? map  { $_->[0] } @{ $n->{conds} }
+                : $n->{t} eq 'while'   ? $n->{cond}
+                : $n->{t} eq 'for'     ? grep { defined } @$n{qw(cond step)}
+                : $n->{t} eq 'foreach' ? { t => 'call', args => [ @$n{qw(from to)} ] }
+                :                        ();
+            _effects($_) for @full;
+        }
+    );
+    return;
+}
+
+# The variables and arrays (by symbol) that $e changes and uses:
+# [ { refaddr => node }, { refaddr => node } ].
+sub _effects ($e) {
+    my $t = $e->{t};
+    if ($t eq 'var') {
+        return [ {}, { refaddr $e->{sym} => $e } ];
+    }
+    if ($t eq 'elem') {
+        my $eff = _unsequenced(@{ $e->{idx} });
+        $eff->[1]{ refaddr $e->{sym} } //= $e;
+        return $eff;
+    }
+    if ($t eq 'bin') {
+        return _unsequenced($e->{l}, $e->{r}) unless $e->{op} eq '&&' || $e->{op} eq '||';
+        return _union(map { _effects($_) } $e->{l}, $e->{r});
+    }
+    if ($t eq 'un') {
+        return _effects($e->{e});
+    }
+    if ($t eq 'cond') {
+        return _union(map { _effects($_) } @$e{qw(c a b)});
+    }
+    if ($t eq 'call') {
+        return _unsequenced(@{ $e->{args} });
+    }
+    if ($t eq 'pre' || $t eq 'post' || $t eq 'assign') {
+        my $target = $t eq 'assign'         ? $e->{lhs}           : $e->{e};
+        my @parts  = $target->{t} eq 'elem' ? @{ $target->{idx} } : ();
+        push @parts, $e->{rhs} if $t eq 'assign';
+        my $eff = _unsequenced(@parts);
+        my $key = refaddr $target->{sym};
+        _conflict($eff->[0]{$key}) if $eff->[0]{$key} && $e->{op} ne '=';
+        $eff->[0]{$key} = $target;
+        $eff->[1]{$key} //= $target;
+        return $eff;
+    }
+    return [ {}, {} ];
+}
+
+# Effects of operands evaluated in no defined order.
+sub _unsequenced (@operands) {
+    my @effects = map { _effects($_) } @operands;
+    for my $i (0 .. $#effects) {
+        for my $j (grep { $_ != $i } 0 .. $#effects) {
+            for my $key (keys %{ $effects[$i][0] }) {
+                _conflict($effects[$i][0]{$key}) if $effects[$j][0]{$key} || $effects[$j][1]{$key};
+            }
+        }
+    }
+    return _union(@effects);
+}
+
+sub _union (@effects) {
+    my @sum = ({}, {});
+    for my $eff (@effects) {
+        for my $k (0, 1) { $sum[$k]{$_} //= $eff->[$k]{$_} for keys %{ $eff->[$k] } }
+    }
+    return \@sum;
+}
+
+sub _conflict ($node) {
+    error(
+        "\$$node->{name} is changed and used again in the same expression, in an order the GPU leaves undefined;"
+            . ' split it into statements',
+        $node
+    );
 }
 
 sub _lookup ($self, $name, $node) {

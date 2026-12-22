@@ -28,7 +28,9 @@ v0.0.1 2026-12-06T14:09:11Z
       mode => 'fast' skips the saturating conversions (and the wrap) on the
       perl engine; integer literals are 32-bit (also in float expressions:
       write 2147483648.0 for a float), a leading zero means octal, and
-      chained comparisons are rejected
+      chained comparisons, assignment to ?: and expressions that change a
+      variable they use elsewhere ($x + $x++, undefined order on the GPU)
+      are rejected
     - mode => 'compat' (default) gives exactly the GPU's results on the perl
       engine (single precision rounding, 32-bit integer wrap, inf/nan on
       division by zero, C-like conversions) apart from math functions;
