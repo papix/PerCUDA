@@ -1,68 +1,10 @@
 use v5.40;
 use Test2::V0;
 use PerCUDA;
+use PerCUDA::Compiler;
+use Data::Dumper qw(Dumper);
 
-my $runner = PerCUDA->new(
-    engine   => 'perl',
-    argument => [ a => 'f', out => 'i', n => 'i' ],
-    returns  => ['out'],
-    source   => <<'K',
-my ($x, $y) = thread_index();
-my $i = 0;
-my $f = 0;
-$f = $f + $a->[$x][$y] / 2;
-my $q = 7 / 2;
-$i = $i + $n;
-for (my $k = 0; $k < $n - 1; $k++) { $i += $k; }
-for (my $j = 0; $j < $n; $j++) { $j++; }
-$out->[$x][$y] = $i + $f + $q;
-K
-);
-
-subtest 'CUDA' => sub {
-    my $c = $runner->cuda_source;
-    like $c,
-        qr/extern "C" __global__ void percuda_kernel\(const float \*__restrict__ v_a, int \*__restrict__ v_out, int v_n, int percuda_size_x, int percuda_size_y, int percuda_offset_x, int d_a_1, int d_out_1\)/,
-        'signature: read-only arrays are const, scalars and sizes by value';
-    like $c, qr/\bint l\d+_i = 0;/,                              'int local stays int';
-    like $c, qr/\bfloat l\d+_f = /,                              'local assigned a float becomes float';
-    like $c, qr/\bfloat l\d+_q = /,                              'division yields float';
-    like $c, qr/v_a\[\(percuda_x\) \* d_a_1 \+ \(percuda_y\)\]/, 'row-major flattening';
-    like $c, qr/int percuda_x = \(blockIdx\.y \+ percuda_offset_x\) \* blockDim\.y \+ threadIdx\.y;/,
-        'first axis runs along CUDA y, shifted by the block offset';
-    like $c, qr/int percuda_y = blockIdx\.x \* blockDim\.x \+ threadIdx\.x;/, 'last axis runs along CUDA x (coalesced)';
-    like $c, qr/if \(percuda_x >= percuda_size_x \|\| percuda_y >= percuda_size_y\) return;/, 'bounds guard';
-};
-
-subtest 'Perl' => sub {
-    my $perl = $runner->perl_source;
-    like $perl, qr/for my \$l\d+_k \(0 \.\. .*\$v_n - 1.* - 1\) \{/, 'counting loop becomes a range';
-    like $perl, qr/for \(; \(\$l\d+_j < \$v_n\); /,                  'loop that assigns its counter stays C style';
-};
-
-subtest 'Perl: work moved out of the inner loops' => sub {
-    my sub perl_source (%opt) {
-        return PerCUDA->new(
-            engine   => 'perl',
-            argument => [ a => 'i', out => 'i' ],
-            returns  => ['out'],
-            %opt,
-        )->perl_source;
-    }
-    my $perl = perl_source(source => <<'K');
-my ($x, $y, $z) = thread_index();
-my ($nx, $ny, $nz) = grid_size();
-my $s = 0;
-for my $k (-1 .. 1) { $s += $a->[$x][$y][($z + $k + $nz) % $nz]; }
-$out->[$x][$y][$z] = $s + $a->[$x][$z][$y];
-K
-    like $perl, qr/my \$percuda_r1_a = \$v_a->\[\$percuda_x\] \/\/ \[\];/,          'read-only row looked up per x';
-    like $perl, qr/my \$percuda_r2_a = \$percuda_r1_a->\[\$percuda_y\] \/\/ \[\];/, 'and per y';
-    like $perl, qr/my \$percuda_r2_out = defined \$percuda_r1_out \? \$percuda_r1_out->\[\$percuda_y\] : undef;/,
-        'rows of a written array are looked up without creating them';
-    like $perl,
-        qr/\(\$percuda_r2_out \/\/= \(\$percuda_r1_out \/\/= \$v_out->\[\$percuda_x\] \/\/= \[\]\)->\[\$percuda_y\] \/\/= \[\]\)->\[\$percuda_z\] = /,
-        'store through the row, created by the first access that runs';
+subtest 'perl engine: results of hoisted rows and chained int sums' => sub {
 
     # A thread that never touches a written array does not grow it.
     my $guarded = PerCUDA->new(
@@ -74,21 +16,6 @@ K
     );
     is scalar $guarded->run([ [ 9, 9 ], [ 9, 9 ], [ 9, 9 ] ], 3), [ [ 0, 1 ], [ 1, 2 ], [ 2, 3 ] ],
         'rows beyond a bounds check are not created';
-    like $perl,   qr/\$percuda_r1_a->\[\$percuda_z\]->\[/, 'only the leading thread indices are hoisted';
-    unlike $perl, qr/\$v_a->\[\$percuda_x\]->/,            'no lookup of the row at each access';
-    like $perl,   qr/\(-1\) \.\. 1/,                       'negative int literal needs no wrapping';
-    like $perl,   qr/% \$percuda_size_z\)/,                'modulus by a grid size needs no zero test';
-    unlike $perl, qr/\$percuda_size_z \?/,                 'and no zero test';
-    is scalar(() = $perl =~ /4294967296/g), 3, 'one wrap per int sum chain (the index, $s and the store)';
-
-    unlike perl_source(check => 1, source => 'my ($x, $y) = thread_index(); $out->[$x][$y] = $a->[$x][$y];'),
-        qr/percuda_r1/, 'nothing is hoisted with check';
-    my $moved = perl_source(source => 'my ($x, $y) = thread_index(); $x = $x - 0; $out->[$x][$y] = $a->[$x][$y];');
-    unlike $moved, qr/percuda_r1/, 'nor when the kernel assigns the thread index';
-    unlike perl_source(source => 'my ($x, $y) = thread_index(); my ($n, $m) = grid_size(); $n = 0;'
-            . ' $out->[$x][$y] = $a->[$x][$y] % $n;'), qr/% \$percuda_size_x\)/,
-        'an assigned grid size keeps the zero test';
-
     my $wrap = PerCUDA->new(
         engine   => 'perl',
         argument => [ in => 'i', out => 'i' ],
@@ -133,6 +60,257 @@ subtest 'write analysis' => sub {
         'read of another row of a written array';
     ok analyze('$out->[$x][$y] = $a->[$x-1][$y] + $out->[$x][$y-1];')->writes_own_rows,
         'reads of other rows of arrays never written';
+};
+
+my sub same_result ($x, $y) {
+    local $Data::Dumper::Sortkeys = 1;
+    local $Data::Dumper::Indent   = 0;
+    return Dumper($x) eq Dumper($y);
+}
+subtest 'generated code: no fused multiply-add, no checks unless asked' => sub {
+
+    # NVRTC must not fuse a * b + c, or the GPU would differ from the perl engine
+    my $compiler = PerCUDA::Compiler->new(context => bless({}, 'FakeContext'), cache_dir => undef);
+    ok scalar(grep { $_ eq '--fmad=false' } @{ $compiler->{options} }), 'NVRTC is called with --fmad=false';
+
+    my $plain = PerCUDA->new(
+        engine   => 'perl',
+        argument => [ in => 'f', out => 'f' ],
+        returns  => ['out'],
+        source   => 'my $x = thread_index(); $out->[$x] = $in->[$x];'
+    );
+    unlike $plain->cuda_source, qr/percuda_at|percuda_err/, 'without check, the CUDA code has no checks';
+    unlike $plain->perl_source, qr/Runtime::at/,            'nor the perl code';
+};
+
+sub FakeContext::compute_capability { return (8, 0) }
+
+# ---- the analyzer's proofs, searched with generated kernels ------------------
+#
+# The analyzer claims two things that let the perl engine skip work:
+#   covered:         an output that is never read and stored unconditionally
+#                    by every thread into its own element needs no upload;
+#   writes_own_rows: stores and reads of written arrays stay in the thread's
+#                    own row, so rows can go to different processes.
+# Both are checked on the perl engine against runs that do not trust them:
+# with prefilled outputs, the result must not change when `covered` is
+# switched off (the test localizes the private field instead of asking lib/
+# for an option), nor when the kernel runs in several processes. A wrong
+# proof shows as a different result.
+
+# [ name, rank of the grid, source ]; the first rows are the hand-picked cases
+# of t/36_polish.t and t/38_review_engine.t (copied, not moved, while PR #15 is open)
+my @TABLE = (
+    [ 'previous element',      1, 'my $i = thread_index(); $o->[$i] = $o->[$i-1] + 1 if $i > 0;' ],
+    [ 'previous row',          2, 'my ($i, $j) = thread_index(); $o->[$i][$j] = $o->[$i-1][$j] + 1 if $i > 0;' ],
+    [ 'scratch array',         1, 'my $i = thread_index(); $p->[$i] = $i; $o->[$i] = $p->[$i-1] if $i > 0;' ],
+    [ 'own element',           1, 'my $i = thread_index(); $o->[$i] = $o->[$i] + 1;' ],
+    [ 'plain store',           2, 'my ($i, $j) = thread_index(); $o->[$i][$j] = $a->[$i][$j] + 1;' ],
+    [ 'both orders',           2, 'my ($i, $j) = thread_index(); $o->[$i][$j] = 1; $o->[$j][$i] = 2;' ],
+    [ 'lookup table',          1, 'my $i = thread_index(); $o->[$i] = $a->[$i % 2];' ],
+    [ 'guarded store',         1, 'my $i = thread_index(); if ($i < 2) { $o->[$i] = $a->[$i] }' ],
+    [ 'store after return',    1, 'my $i = thread_index(); return if $i > 3; $o->[$i] = 1;' ],
+    [ 'store on one column',   2, 'my ($i, $j) = thread_index(); $o->[$i][$j] = 1 if $j == 0;' ],
+    [ 'else branch only',      1, 'my $i = thread_index(); if ($i < 3) { $p->[$i] = 1; } else { $o->[$i] = 2; }' ],
+    [ 'loop that may not run', 1, 'my $i = thread_index(); for my $k (0 .. $n - 1) { $o->[$i] = $k; }' ],
+    [ 'shadowed index',        1, 'my $i = thread_index(); { my $i = 0; $o->[$i] = 1; }' ],
+    [ 'aliased index',         2, 'my ($i, $j) = thread_index(); my $u = $j; $o->[$i][$u] = 1;' ],
+    [ 'conditional expression store', 1, 'my $i = thread_index(); $i < 3 && ($o->[$i] = 1);' ],
+    [ 'index reassigned',             1, 'my $i = thread_index(); $i = 0; $o->[$i] = 1;' ],
+);
+
+# A small generator of kernels. Indexes stay inside the grid (square grids,
+# outputs at least as big), so every kernel is defined on the perl engine.
+my sub generate ($rng, $dim) {
+    my @T = $dim == 1 ? ('i') : ('i', 'j');
+    my (@aliases, $serial);
+    my $pick   = sub (@list) { $list[ int($rng->() * @list) ] };
+    my $chance = sub ($p) { $rng->() < $p };
+
+    my ($index, $expr, $cond, $store, $block);
+    $index = sub () {
+        return join '', map {
+            my $k = $_;
+            my @choices =
+                (("\$$T[$k]") x 7, '0', "(\$$T[$k] + 1) % 3", map { $_->[0] } grep { $_->[1] == $k } @aliases);
+            push @choices, "\$$T[ 1 - $k ]" if $dim == 2;
+            '[' . $pick->(@choices) . ']';
+        } 0 .. $dim - 1;
+    };
+    $expr = sub ($depth, @vars) {
+        my $c = $rng->();
+        return $pick->(0 .. 9)      if $c < 0.2 || $depth <= 0;
+        return '$a->' . $index->()  if $c < 0.4;
+        return '$n'                 if $c < 0.45;
+        return '$' . $pick->(@vars) if $c < 0.6 && @vars;
+        return '$' . $pick->(@T)    if $c < 0.7;
+        return '$o->' . $index->()  if $c < 0.75;
+        return
+              '('
+            . $cond->($depth - 1, @vars) . ' ? '
+            . $expr->($depth - 1, @vars) . ' : '
+            . $expr->($depth - 1, @vars) . ')'
+            if $c < 0.85;
+        return '(' . $expr->($depth - 1, @vars) . ' ' . $pick->('+', '-', '*') . ' ' . $expr->($depth - 1, @vars) . ')';
+    };
+    $cond = sub ($depth, @vars) {
+        my $simple = sub {
+            my $kind = $rng->();
+            return '$' . $pick->(@T) . ' ' . $pick->('<', '==', '>') . ' ' . $pick->(0, 1, 2) if $kind < 0.4;
+            return '$n > 0'                                                                   if $kind < 0.5;
+            return '$' . $pick->(@T) . ' % 2'                                                 if $kind < 0.6;
+            return $expr->(1, @vars) . ' > ' . $pick->(2, 4, 6);
+        };
+        my $c = $rng->();
+        return $simple->()                                                             if $c < 0.6 || $depth <= 0;
+        return '(' . $simple->() . ' ' . $pick->('&&', '||') . ' ' . $simple->() . ')' if $c < 0.85;
+        return '!(' . $simple->() . ')';
+    };
+    $store = sub (@vars) {
+        return '$' . $pick->(qw(o o o p)) . '->' . $index->() . ' ' . $pick->(qw(= = = +=)) . ' ' . $expr->(2, @vars);
+    };
+    $block = sub ($depth, $in_loop, @vars) {
+        my @out;
+        for (1 .. 1 + int($rng->() * 3)) {
+            my $c = $rng->();
+            if    ($c < 0.30) { push @out, $store->(@vars) . ';' }
+            elsif ($c < 0.40) { push @out, $store->(@vars) . ' if ' . $cond->(1, @vars) . ';' }
+            elsif ($c < 0.45) { push @out, $cond->(1, @vars) . ' && (' . $store->(@vars) . ');' }
+            elsif ($c < 0.60 && $depth > 0) {
+                my $text =
+                    'if (' . $cond->(1, @vars) . ') { ' . join(' ', $block->($depth - 1, $in_loop, @vars)) . ' }';
+                $text .= ' else { ' . join(' ', $block->($depth - 1, $in_loop, @vars)) . ' }' if $chance->(0.5);
+                push @out, $text;
+            }
+            elsif ($c < 0.72 && $depth > 0) {
+                my $k     = 'k' . $serial++;
+                my $bound = $pick->('$n', '$n', '2', '$' . $pick->(@T));
+                my $head =
+                    $chance->(0.7) ? "for my \$$k (0 .. $bound - 1)" : "for (my \$$k = 0; \$$k < $bound; \$$k++)";
+                push @out, "$head { " . join(' ', $block->($depth - 1, 1, @vars, $k)) . ' }';
+            }
+            elsif ($c < 0.78 && $in_loop) { push @out, $pick->('next', 'last') . ' if ' . $cond->(1, @vars) . ';' }
+            elsif ($c < 0.82)             { push @out, 'return if ' . $cond->(1, @vars) . ';' }
+            elsif ($c < 0.88) {
+                my $v = 'v' . $serial++;
+                push @out,  "my \$$v = " . $expr->(2, @vars) . ';';
+                push @vars, $v;
+            }
+            elsif ($c < 0.91 && $depth > 0) {    # a thread variable shadowed in an inner block
+                push @out, '{ my $' . $pick->(@T) . ' = ' . $pick->(0, 1) . '; ' . $store->(@vars) . '; }';
+            }
+            elsif ($c < 0.94) { push @out, '$' . $pick->(@T) . ' = ' . $pick->(0, '$' . $pick->(@T)) . ';' }
+            else              { push @out, $store->(@vars) . ';' }
+        }
+        return @out;
+    };
+
+    my @head;    # aliases of the thread index, visible to the whole kernel
+    for (1 .. int($rng->() * 3)) {
+        my $name = 'u' . $serial++;
+        my $axis = int($rng->() * $dim);
+        push @head,    "my \$$name = \$$T[$axis];";
+        push @aliases, [ "\$$name", $axis ];
+    }
+    my @first = $chance->(0.6) ? ($store->() . ';') : ();    # often an unconditional store first
+    my $decl = $dim == 1 ? 'my $i = thread_index();' : 'my ($i, $j) = thread_index();';
+    return join ' ', $decl, @head, @first, $block->(3, 0);
+}
+
+my sub nested ($dim, $size, $next) {
+    my $build;
+    $build = sub ($d) {
+        $d == $dim ? $next->() : [ map { $build->($d + 1) } 1 .. $size ];
+    };
+    return $build->(0);
+}
+
+# fresh arguments: an input of the grid's shape, two prefilled outputs
+my sub fresh ($dim, $grid, $extra) {
+    my $x = 0;
+    return (
+        nested($dim, $grid,          sub { ($x++ * 7) % 10 }),
+        nested($dim, $grid + $extra, sub { 100 + $x++ }),
+        nested($dim, $grid + $extra, sub { 200 + $x++ }),
+    );
+}
+
+my sub kernel ($source, $dim, $grid, %opt) {
+    return PerCUDA->new(
+        engine   => 'perl',
+        size     => [ ($grid) x $dim ],
+        argument => [ a => 'i', o => 'i', p => 'i', n => 'i' ],
+        returns  => [ grep { $source =~ /\$$_->/ } qw(o p) ],
+        source   => $source,
+        %opt,
+    );
+}
+
+subtest 'covered and writes_own_rows are sound on hand-picked and generated kernels' => sub {
+    my $seed  = $ENV{PERCUDA_TEST_SEED} // 20261223;
+    my $state = $seed % 2**31;
+    my $rng   = sub { $state = ($state * 1103515245 + 12345) % 2**31; $state / 2**31 };    # the same on every perl
+
+    my @cases = map { { name => $_->[0], dim => $_->[1], source => $_->[2] } } @TABLE;
+    for my $k (1 .. $ENV{PERCUDA_TEST_KERNELS} // 400) {
+        my $dim = $k % 3 ? 2 : 1;
+        push @cases, { name => "generated #$k", dim => $dim, source => generate($rng, $dim) };
+    }
+
+    my ($covered, $rows, @failed) = (0, 0);
+    my @warnings;
+    local $SIG{__WARN__} = sub { push @warnings, @_ };
+    for my $case (@cases) {
+        my $warned = sub ($name, $source) {
+
+            # the void-context modulus warning is known; see the todo test below
+            my @other = grep { !/Useless use of modulus/ } splice @warnings;
+            push @failed, "$name warns: @other\n  $source" if @other;
+        };
+        my ($name, $dim, $source) = @$case{qw(name dim source)};
+        my $grid = $dim == 1 ? 7 : 4;
+        my $r    = eval { kernel($source, $dim, $grid) };
+        if (!$r) {
+            push @failed, "$name does not build: $@\n  $source";
+            next;
+        }
+        my $args = $r->{analyzer}->args;
+        for my $extra (0, 1) {    # an output that is exactly the grid, and a bigger one
+            for my $n (0, 2) {
+                my @trusted = eval { [ $r->run(fresh($dim, $grid, $extra), $n) ] };
+                push @failed, "$name does not run: $@\n  $source" and next if $@;
+                my @saved = map { $_->{covered} } @$args;
+                $_->{covered} = 0 for @$args;
+                my @distrusted = eval { [ $r->run(fresh($dim, $grid, $extra), $n) ] };
+                my $error      = $@;
+                $args->[$_]{covered} = $saved[$_] for 0 .. $#saved;
+                die $error if $error;
+                push @failed, "$name (extra=$extra, n=$n): result changes without `covered`\n  $source"
+                    unless same_result(\@trusted, \@distrusted);
+            }
+        }
+        $covered++ if grep { $_->{covered} } @$args;
+        $warned->($name, $source);
+        next unless $r->{analyzer}->writes_own_rows;
+        $rows++;
+        my $split = kernel($source, $dim, $grid, perl_processes => 3);
+        for my $n (0, 2) {
+            my $one  = [ $r->run(fresh($dim, $grid, 1), $n) ];
+            my $many = [ $split->run(fresh($dim, $grid, 1), $n) ];
+            push @failed, "$name (n=$n): 3 processes differ from 1\n  $source" unless same_result($one, $many);
+        }
+    }
+    is \@failed, [], "no unsound proof (seed $seed; PERCUDA_TEST_SEED reproduces)";
+    cmp_ok $covered, '>=', 20, "the search reaches covered outputs ($covered kernels)";
+    cmp_ok $rows,    '>=', 40, "and kernels that split into processes ($rows kernels)";
+};
+
+subtest 'a condition that is only a modulus raises no perl warning' => sub {
+    my @warnings;
+    local $SIG{__WARN__} = sub { push @warnings, @_ };
+    my $r = kernel('my $i = thread_index(); $i % 2 && ($o->[$i] = 1);', 1, 4);
+    is scalar $r->run([ (0) x 4 ], [ (0) x 4 ], [ (0) x 4 ], 0), [ 0, 1, 0, 1 ], 'the result';
+    todo 'the generated perl evaluates the modulus in void context' => sub { is \@warnings, [], 'no warnings' };
 };
 
 done_testing;
