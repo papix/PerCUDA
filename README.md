@@ -107,7 +107,9 @@ Framework for Perl" (Fukumoto and Ishiura, IEICE Technical Report, 2014) and
     which a kernel sub sees as barewords; `constant` takes precedence. Each
     `NAME` (or `$NAME`) in the kernel is replaced by the number: an integer in
     32-bit range becomes an int literal, anything else a float literal (of the
-    `precision`). A different value compiles a different kernel.
+    `precision`); an integer from 2\*\*31 to 2\*\*32 - 1 wraps around to a negative
+    int, exactly as the same literal in the kernel does. A different value
+    compiles a different kernel.
     - `engine`: `gpu` or `perl`. When omitted, `$ENV{PERCUDA_ENGINE}`
     if set and not empty (as Taichi's `TI_ARCH`; a value other than `gpu` or
     `perl` dies, naming the variable), otherwise the GPU if [CUDA::DriverAPI](https://metacpan.org/pod/CUDA%3A%3ADriverAPI)
@@ -183,6 +185,14 @@ Framework for Perl" (Fukumoto and Ishiura, IEICE Technical Report, 2014) and
     the grid and is filled with zeros. Returns the arrays in `returns`
     (the first one in scalar context). The caller's arrays in `returns` are also updated
     in place.
+
+    An array the kernel stores to at the thread index, unconditionally (as in
+    `$o->[$i][$j] = ...` at the top level of the kernel), must have at least
+    as many elements as the grid along the dimensions indexed by thread index,
+    or `run` dies, naming the array (a smaller one would be written out of
+    bounds). Larger arrays are fine, and so are empty ones, which take the shape
+    of the grid. Arrays indexed in any other way (lookup tables, stores under a
+    condition) are not checked: with `check` they are reported when accessed.
 
     When calling `run` repeatedly, passing the same output array every time is
     faster than a new `[]`: the GPU engine fills it in place, reusing its rows
@@ -359,7 +369,13 @@ A kernel sub needs no types: each parameter without one gets a default.
 Arrays are `float` (`double` with `precision => 'double'`), and so are
 scalars, except those used where CUDA needs an integer, which are `int`: in
 an array index, as an operand of `%` or a bit operation, as an argument of
-`random()`, as the bound of a loop over an int, or as a `size`. Single
+`random()`, as the bound of a loop over an int, or as a `size`. A scalar
+that is compared with an int expression made of the thread index, the grid
+size and loop counters (`return if $i >= $n`) is an `int` as well, so
+that a large value stays exact, unless it is also used in arithmetic with a
+float literal, in a division or power or in a math function. Parameters are
+told apart from variables of the kernel by scope, not by name: a `my $s`
+that has the name of a parameter does not change the parameter's type. Single
 precision is the default because consumer GPUs run `double` many times
 slower. `$runner->arguments` lists the types in use. Give the others in
 `argument => [ name => type, ... ]` (any order, any subset), or all of
@@ -511,7 +527,11 @@ thread, as on the GPU: assigning to it changes neither the caller's value nor
 what other threads see.
 - Operators: `+ - * / % **`, `++ --`,
 `& | ^ ~ << >>`, `&& || ! and or not`, `== != < > <= >=`,
-`?:` and assignment operators. An expression may not change a variable or
+`?:` and assignment operators. As in Perl, `&&` and `||` (also `and` and
+`or`) give the deciding operand, not 0 or 1, whatever the operands change
+(`7 || $k++` is 7); the left operand is evaluated once. The regex operators
+`=~` and `!~` are rejected, and so is `my` with a statement modifier
+(`my $x = 5 if $i > 2`, undefined in Perl). An expression may not change a variable or
 an array in one operand and use it in another (`$x + $x++`, `atan2($y++, $y)`),
 since the GPU evaluates operands in no defined order; `&& || and or` and the
 condition of `?:` come first, and an assignment may use its own target on
@@ -525,7 +545,10 @@ its right side (`$x = $x + 1`). `?:` cannot be assigned to.
 `atan2($y, $x)`, and POSIX's `floor` and `ceil`. As on the GPU, `sqrt`
 of a negative number is nan and `log` of 0 is -inf instead of an error.
 `**` with an integer exponent is repeated multiplication (identical on both
-engines in every mode); with another exponent it is `pow`.
+engines in every mode); with another exponent it is `pow`. A power of two
+integer literals (`2 ** 32`, `10 ** 10`) is evaluated by the compiler to
+its exact value, as Perl does: a float literal when it does not fit in an int.
+A power with a variable base wraps at 32 bits like any int arithmetic.
 - `random($seed, $k1, $k2, $k3)` (1 to 4 integer arguments): a uniform
 random number in \[0, 1), with 24 random bits in single and 53 in double
 precision. It is a counter-based generator: the same arguments always give
@@ -574,7 +597,12 @@ nan giving 0; an int compared with a float is converted to float first.
 - The arrays and scalars passed to `run` are converted as the GPU
 stores them: `int` values keep their low 32 bits (nan and -inf give 0, inf
 -1), `float` values are rounded to single precision, and values that are not
-numbers (undef, strings) give 0.
+numbers (undef, strings) give 0. An integer beyond 2\*\*53 (or a string of
+digits) is rounded to the nearest float in one step, as the GPU engine does,
+not through a double first.
+- The GPU engine indexes arrays with 32-bit ints, so an array (or device
+array) with more than 2147483647 elements is refused with an error; the perl
+engine has no such limit.
 - Empty arrays are filled with zeros, and only the arrays in `returns` (by
 default, every array the kernel writes) are changed for the caller (other
 arrays are copied first when needed).
