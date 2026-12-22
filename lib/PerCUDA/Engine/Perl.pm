@@ -421,6 +421,24 @@ sub safe_log ($v) { return $v > 0 ? log($v) : $v == 0 ? -$INF : $NAN }
 
 my $NEGATIVE_ZERO = unpack 'd', pack 'Q', 1 << 63;
 
+# The sign of a zero result. Perl keeps integral values as integers and so
+# loses the sign of -0.0 in + - * / and unary minus; the generated code
+# (CodeGen::Perl) calls these only when a result is zero, with the operands,
+# and they give what IEEE 754 (round to nearest) gives.
+sub _signbit ($x) { return unpack('Q', pack 'd', $x) >> 63 }
+
+sub zmul ($l, $r) { return _signbit($l) != _signbit($r)  ? $NEGATIVE_ZERO : 0.0 }
+sub zdiv ($l, $r) { return _signbit($l) != _signbit($r)  ? $NEGATIVE_ZERO : 0.0 }
+sub zadd ($l, $r) { return _signbit($l) && _signbit($r)  ? $NEGATIVE_ZERO : 0.0 }
+sub zsub ($l, $r) { return _signbit($l) && !_signbit($r) ? $NEGATIVE_ZERO : 0.0 }
+
+# pow: -0.0 for a negative base and an odd integer exponent (also when the
+# result underflows)
+sub zpow ($l, $r) {
+    return _signbit($l) && $r == int($r) && abs($r) < 2**53 && abs(int $r) % 2 ? $NEGATIVE_ZERO : 0.0;
+}
+sub zneg ($x) { return _signbit($x) ? 0.0 : $NEGATIVE_ZERO }
+
 # A zero base is handled apart: perl multiplies 1.0 by -0.0 as integers and
 # loses the sign, while the GPU keeps it (-0.0 ** 3 is -0.0, -0.0 ** -3 is -inf).
 sub _powi_zero ($x, $n) {
@@ -434,7 +452,7 @@ sub powi_f ($x, $n) {
     return _powi_zero($x, $n) if $x == 0 && $n != 0;
     my ($r, $m) = (1.0, abs int $n);
     while ($m) {
-        $r = _f32($r * $x) if $m & 1;
+        $r = _f32($r * $x || zmul($r, $x)) if $m & 1;    # an underflowed (-0.0) $r would be an integer 0 here
         $x = _f32($x * $x);
         $m >>= 1;
     }
@@ -445,7 +463,7 @@ sub powi_d ($x, $n) {
     return _powi_zero($x, $n) if $x == 0 && $n != 0;
     my ($r, $m) = (1.0, abs int $n);
     while ($m) {
-        $r = unpack 'd', pack 'd', $r * $x if $m & 1;    # integral doubles multiply as exact integers
+        $r = unpack 'd', pack 'd', $r * $x || zmul($r, $x) if $m & 1;    # integral doubles multiply as exact integers
         $x = unpack 'd', pack 'd', $x * $x;
         $m >>= 1;
     }
