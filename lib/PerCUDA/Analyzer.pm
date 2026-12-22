@@ -319,11 +319,12 @@ sub substitute_constants ($ast, $constants, $barewords = {}) {
     return;
 }
 
-# The value of an integer literal, -N included (undef for anything else).
+# The value of an integer literal, -N included (nothing for anything else;
+# call it in scalar context).
 sub _int_literal_value ($e) {
     return $e->{value} if $e->{t} eq 'num' && !$e->{float};
     return -$e->{e}{value} if $e->{t} eq 'un' && $e->{op} eq '-' && $e->{e}{t} eq 'num' && !$e->{e}{float};
-    return undef;
+    return;
 }
 
 # Replaces LITERAL ** NONNEGATIVE-LITERAL (both ints) by the literal of its
@@ -343,7 +344,8 @@ sub fold_powers ($node) {
         fold_powers($node->{$key}) if ref $node->{$key};
     }
     return unless ($node->{t} // '') eq 'bin' && $node->{op} eq '**';
-    my ($base, $power) = (_int_literal_value($node->{l}), _int_literal_value($node->{r}));
+    my $base  = _int_literal_value($node->{l});
+    my $power = _int_literal_value($node->{r});
     return unless defined $base && defined $power && $power >= 0 && $power <= 4096;
     my $value = $base**$power;
     return if abs($value) >= 9**9**9;
