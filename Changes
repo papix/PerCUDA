@@ -95,8 +95,7 @@ v0.0.1 2026-12-06T14:09:11Z
       the no usable GPU error no longer names where perl died; the GPU
       engine refuses arrays of 2**31 elements or more (32-bit indices)
     - && and || give Perl's deciding operand also when an operand has a
-      side effect; powers of int literals (2 ** 32) are exact; constants
-      from 2**31 to 2**32 - 1 wrap like the same literal; untyped parameters
-      are typed by symbol, and one compared with the thread index, a grid
-      size or a loop counter is an int; =~, !~ and my with a statement
-      modifier are rejected
+      side effect; powers of int literals beyond 32 bits (2 ** 32) are
+      float literals instead of wrapping; untyped parameters are typed by
+      symbol; =~, !~ (not !~$x) and my with a statement modifier are
+      rejected; every thread axis an array is stored at is checked

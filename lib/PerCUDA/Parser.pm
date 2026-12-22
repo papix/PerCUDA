@@ -403,6 +403,9 @@ sub _additive       ($self) { return $self->_binary_level('_multiplicative', '+'
 sub _multiplicative ($self) { return $self->_binary_level('_unary',          '*',  '/', '%') }
 
 sub _unary ($self) {
+
+    # where a term is expected, !~ is ! of ~ (as in perl), not a match
+    return { t => 'un', op => '!', e => { t => 'un', op => '~', e => $self->_unary } } if $self->_accept(op => '!~');
     for my $op (qw(! ~ - +)) {
         if ($self->_accept(op => $op)) {
             my $e = $self->_unary;

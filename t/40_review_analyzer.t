@@ -37,13 +37,15 @@ subtest '|| and && with a side effect give the deciding operand' => sub {
 };
 
 subtest '** of integer literals has the exact value' => sub {
-    is run_double('$o->[$i] = 1.0 / 2 ** 32 + 2 ** 31;'), [ (1 / 2**32 + 2**31) x 3 ], '2 ** 32 and 2 ** 31';
-    is run_double('$o->[$i] = 10 ** 10;'),                [ (10**10) x 3 ],            '10 ** 10';
-    is run_double('$o->[$i] = (-2) ** 33;'),              [ (-(2**33)) x 3 ],          '(-2) ** 33';
-    is run_double('$o->[$i] = (2 ** 16) ** 2;'),          [ (2**32) x 3 ],             'nested';
-    is run_double('$o->[$i] = 2 ** 31 - 1;'),             [ (2**31 - 1) x 3 ],         '2 ** 31 - 1';
-    is run_double('$o->[$i] = -2 ** 31;'),                [ (-(2**31)) x 3 ],          '-2 ** 31';
-    is run_double('$o->[$i] = 3 ** 4;'),                  [ (81) x 3 ],                'small powers stay';
+    is run_double('$o->[$i] = 1.0 / 2 ** 32;'), [ (1 / 2**32) x 3 ],      '2 ** 32 is a float beyond 32 bits';
+    is run_double('$o->[$i] = 2 ** 31 + 0.5;'), [ (-(2**31) + 0.5) x 3 ], '2 ** 31 wraps like the literal 2147483648';
+    is run_double('my $m = -1; $o->[$i] = $m & 2 ** 31;'), [ (-(2**31)) x 3 ],  '2 ** 31 as a mask';
+    is run_double('$o->[$i] = 10 ** 10;'),                 [ (10**10) x 3 ],    '10 ** 10';
+    is run_double('$o->[$i] = (-2) ** 33;'),               [ (-(2**33)) x 3 ],  '(-2) ** 33';
+    is run_double('$o->[$i] = (2 ** 16) ** 2;'),           [ (2**32) x 3 ],     'nested';
+    is run_double('$o->[$i] = 2 ** 31 - 1;'),              [ (2**31 - 1) x 3 ], '2 ** 31 - 1';
+    is run_double('$o->[$i] = -2 ** 31;'),                 [ (-(2**31)) x 3 ],  '-2 ** 31';
+    is run_double('$o->[$i] = 3 ** 4;'),                   [ (81) x 3 ],        'small powers stay';
 
     my $ints = PerCUDA->new(
         engine   => 'perl',
@@ -62,10 +64,12 @@ subtest '=~ and !~ are rejected, not read as = ~' => sub {
             "\$x $op 5";
     }
     is run_double('my $x = 1; $x = ~5; $o->[$i] = $x;'), [ (-6) x 3 ], '= ~ with a space still works';
+    is run_double('my $m = -1; $o->[$i] = !~$m;'),       [ (1) x 3 ],  '!~ where a term is expected is ! of ~';
+    is run_double('my $m = 0; $o->[$i] = !~$m;'),        [ (0) x 3 ],  '!~ of a value whose ~ is true';
 };
 
-subtest 'a constant is the same number as its literal' => sub {
-    for my $value (0x9e3779b9, 2**31, 4294967295, -2**31, 2**31 - 1) {
+subtest 'a constant is the number it has in Perl' => sub {
+    for my $value (-1640531527, -2**31, 2**31 - 1, 7) {
         my $literal = $value < 0 ? "($value)" : $value;
         my @got     = map {
             PerCUDA->new(
@@ -77,20 +81,10 @@ subtest 'a constant is the same number as its literal' => sub {
             )->run([ 0, 0, 0 ])
             } [ constant => { G => $value }, source => 'my $i = thread_index(); $o->[$i] = ($i * G + 1) ^ 5;' ],
             [ source => "my \$i = thread_index(); \$o->[\$i] = (\$i * $literal + 1) ^ 5;" ];
-        is $got[0], $got[1], "constant $value";
+        is $got[0], $got[1], "constant $value is the int literal";
     }
-    is(
-        PerCUDA->new(
-            engine   => 'perl',
-            size     => 'o',
-            argument => [ o => 'int' ],
-            returns  => ['o'],
-            constant => { G => 0x9e3779b9 },
-            source   => 'my $i = thread_index(); $o->[$i] = ($i * G + 1) ^ 5;'
-        )->run([ 0, 0, 0 ]),
-        [ 4, -1640531521, 1013904246 ],
-        'the hash constant of the report'
-    );
+    is run_double('$o->[$i] = $i + BIG;', constant => { BIG => 4_000_000_000 }), [ map { 4_000_000_000 + $_ } 0 .. 2 ],
+        'beyond 32 bits it stays the same number (a float)';
 };
 
 sub scale : GPU({ engine => 'perl' }) ($o, $s) {
@@ -108,33 +102,9 @@ sub bound : GPU({ engine => 'perl', size => 'o' }) ($o, $n) {
     $o->[$i] = $i + 1;
 }
 
-sub fraction : GPU({ engine => 'perl', size => 'o' }) ($o, $n) {
-    my $i = thread_index();
-    return if $i >= $n;
-    $o->[$i] = $n * 0.5;
-}
-
 subtest 'untyped arguments are typed by symbol' => sub {
     is scale([ 0, 0, 0 ], 1.5), [ 3, 3, 3 ], 'a shadowing my $s does not make the argument an int';
-    is bound([ 0, 0, 0, 0 ], 2), [ 1, 2, 0, 0 ], 'compared with the thread index';
-    is fraction([ 0, 0, 0, 0 ], 2.5), [ 1.25, 1.25, 1.25, 0 ], 'also used with a float literal: stays float';
-};
-
-subtest 'the comparison hint keeps a large int exact' => sub {
-    my $source =
-        'sub big :GPU({ engine => "perl", size => "o" }) ($o, $n) { my $i = thread_index(); return if $i >= $n; $o->[$i] = 1 }';
-    my $analyzer_types = PerCUDA::Analyzer::infer_types(
-        PerCUDA::Parser->new(source => 'my $i = thread_index(); return if $i >= $n; $o->[$i] = 1;')->parse,
-        ['n'], 'f');
-    is $analyzer_types, { n => 'i' }, 'n is an int';
-    my $mixed = PerCUDA::Analyzer::infer_types(
-        PerCUDA::Parser->new(source => 'my $i = thread_index(); return if $i >= $n; $o->[$i] = $n / 2;')->parse,
-        ['n'], 'f');
-    is $mixed, { n => 'f' }, 'n in a division is a float';
-    my $literal = PerCUDA::Analyzer::infer_types(
-        PerCUDA::Parser->new(source => 'my $i = thread_index(); return if $x > 0; $o->[$i] = $x;')->parse,
-        ['x'], 'f');
-    is $literal, { x => 'f' }, 'a comparison with a literal says nothing';
+    is bound([ 0, 0, 0, 0 ], 2.5), [ 1, 2, 3, 0 ], 'a scalar compared with the thread index stays a float';
 };
 
 subtest 'my with a statement modifier is rejected' => sub {

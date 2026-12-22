@@ -17,6 +17,12 @@ Documentation inside a kernel: $a->[ { is not code.
     $o->[$i] = $a->[$i] + 1;    # after the POD
 }
 
+sub continued : GPU ($a, $o) {
+    my $i = thread_index();
+    my $x = abs($a->[$i]) * 2;    # a continued line, not POD
+    $o->[$i] = $x;
+}
+
 my sub runner ($engine, %args) {
     return PerCUDA->new(
         engine   => $engine,
@@ -44,6 +50,23 @@ subtest 'an array stored at the thread index must cover the grid' => sub {
         my $dev = $pc->array(type => 'float', dims => [ 2, 2 ]);
         like dies { $r->run([ [ 1, 2, 3 ], [ 4, 5, 6 ] ], $dev) }, qr/array 'o' has 2 elements along dimension 1 /,
             "$engine: a device array smaller than the grid";
+    }
+};
+
+subtest 'every thread axis of a position is checked' => sub {
+    for my $engine (both_engines) {
+        my $r = PerCUDA->new(
+            engine   => $engine,
+            argument => [ o => 'float' ],
+            size     => [ 3, 2 ],
+            returns  => ['o'],
+            source   => 'my ($i, $j) = thread_index(); $o->[$i][$j] = 1; $o->[$j][$i] = 2;',
+        );
+        like dies { $r->run([ [ 0, 0, 0 ], [ 0, 0, 0 ] ]) }, qr/array 'o' has 2 elements along dimension 0 /,
+            "$engine: \$o->[\$i][\$j] and \$o->[\$j][\$i]";
+        ok lives {
+            $r->run([ map { [ 0, 0, 0 ] } 1 .. 3 ])
+        }, "$engine: 3 x 3 covers both";
     }
 };
 
@@ -99,7 +122,8 @@ subtest 'integers beyond 2**53 convert to float in one rounding' => sub {
 };
 
 subtest 'POD inside a :GPU sub is skipped' => sub {
-    is with_pod([ 1, 2, 3 ], []), [ 2, 3, 4 ], 'the kernel runs';
+    is with_pod([ 1, 2, 3 ], []),  [ 2, 3, 4 ], 'the kernel runs';
+    is continued([ 1, 2, 3 ], []), [ 2, 4, 6 ], 'a line starting with = after an unfinished statement is code';
 };
 
 subtest 'ndarrays of types the driver does not know' => sub {

@@ -107,9 +107,10 @@ Framework for Perl" (Fukumoto and Ishiura, IEICE Technical Report, 2014) and
     which a kernel sub sees as barewords; `constant` takes precedence. Each
     `NAME` (or `$NAME`) in the kernel is replaced by the number: an integer in
     32-bit range becomes an int literal, anything else a float literal (of the
-    `precision`); an integer from 2\*\*31 to 2\*\*32 - 1 wraps around to a negative
-    int, exactly as the same literal in the kernel does. A different value
-    compiles a different kernel.
+    `precision`): a constant keeps the number it is in Perl, so 3000000000 is
+    not wrapped as the same literal in the kernel would be. Give a 32-bit pattern
+    such as a hash constant as the negative int it stands for (`0x9e3779b9 -
+    2**32`). A different value compiles a different kernel.
     - `engine`: `gpu` or `perl`. When omitted, `$ENV{PERCUDA_ENGINE}`
     if set and not empty (as Taichi's `TI_ARCH`; a value other than `gpu` or
     `perl` dies, naming the variable), otherwise the GPU if [CUDA::DriverAPI](https://metacpan.org/pod/CUDA%3A%3ADriverAPI)
@@ -370,10 +371,9 @@ Arrays are `float` (`double` with `precision => 'double'`), and so are
 scalars, except those used where CUDA needs an integer, which are `int`: in
 an array index, as an operand of `%` or a bit operation, as an argument of
 `random()`, as the bound of a loop over an int, or as a `size`. A scalar
-that is compared with an int expression made of the thread index, the grid
-size and loop counters (`return if $i >= $n`) is an `int` as well, so
-that a large value stays exact, unless it is also used in arithmetic with a
-float literal, in a division or power or in a math function. Parameters are
+only compared with the thread index (`return if $i >= $n`) stays a
+float, which is exact up to 2\*\*24 in single precision: declare it `int` for
+larger sizes. Parameters are
 told apart from variables of the kernel by scope, not by name: a `my $s`
 that has the name of a parameter does not change the parameter's type. Single
 precision is the default because consumer GPUs run `double` many times
@@ -546,9 +546,11 @@ its right side (`$x = $x + 1`). `?:` cannot be assigned to.
 of a negative number is nan and `log` of 0 is -inf instead of an error.
 `**` with an integer exponent is repeated multiplication (identical on both
 engines in every mode); with another exponent it is `pow`. A power of two
-integer literals (`2 ** 32`, `10 ** 10`) is evaluated by the compiler to
-its exact value, as Perl does: a float literal when it does not fit in an int.
-A power with a variable base wraps at 32 bits like any int arithmetic.
+integer literals is evaluated by the compiler and read as the literal of its
+value: `2 ** 31` is the int that the literal 2147483648 gives (a bit mask),
+and a value beyond 32 bits (`2 ** 32`, `10 ** 10`) is a float literal
+instead of an error. A power with a variable base wraps at 32 bits like any
+int arithmetic.
 - `random($seed, $k1, $k2, $k3)` (1 to 4 integer arguments): a uniform
 random number in \[0, 1), with 24 random bits in single and 53 in double
 precision. It is a counter-based generator: the same arguments always give

@@ -94,17 +94,15 @@ sub walk ($node, $cb) {
 # Gives each variable and array node of the kernel a key: the argument's name
 # for an argument, "name#N" for each my, foreach variable and thread index, so
 # that a local named like an argument is not mistaken for it. Returns
-# ({ refaddr node => key }, { refaddr my/foreach node => key of the variable },
-#  { key => 1 for the thread index and grid size variables }).
+# ({ refaddr node => key }, { refaddr my/foreach node => key of the variable }).
 sub _variable_keys ($ast) {
-    my (%key, %declared, %grid);
+    my (%key, %declared);
     my @scopes  = ({});
     my $count   = 0;
-    my $declare = sub ($node, $name, $is_grid = 0) {
+    my $declare = sub ($node, $name) {
         my $k = "$name#" . $count++;
-        $scopes[-1]{$name}         = $k;
+        $scopes[-1]{$name} = $k;
         $declared{ refaddr $node } = $k;
-        $grid{$k}                  = 1 if $is_grid;
         return;
     };
     my $lookup = sub ($name) {
@@ -131,7 +129,7 @@ sub _variable_keys ($ast) {
             $declare->($n, $n->{name});
         }
         elsif ($t eq 'index') {
-            $declare->($n, $_, 1) for @{ $n->{names} };
+            $declare->($n, $_) for @{ $n->{names} };
         }
         elsif ($t eq 'block') {
             $scoped->($n->{body});
@@ -159,7 +157,7 @@ sub _variable_keys ($ast) {
         return;
     };
     $visit->($ast);
-    return (\%key, \%declared, \%grid);
+    return (\%key, \%declared);
 }
 
 # Default types of arguments given without one: int for a scalar used where
@@ -167,13 +165,10 @@ sub _variable_keys ($ast) {
 # argument of random(), the bound of a loop over an int, a size), otherwise
 # $real (float or double, from precision). %$int_names are int as well.
 #
-# A scalar compared with an int expression made of the thread index, the grid
-# size and loop counters (return if $i >= $n) is an int as well, unless it
-# also appears in arithmetic with a float literal, in a division or power, or
-# in a math function. The scalars are told apart by symbol, not by name: a
+# The scalars are told apart by symbol, not by name: a
 # my variable that has the name of an argument does not change its type.
 sub infer_types ($ast, $names, $real, $int_names = {}) {
-    my ($key, $declared, $grid) = _variable_keys($ast);
+    my ($key, $declared) = _variable_keys($ast);
     my $key_of = sub ($e) { return $key->{ refaddr $e } // $e->{name} };
     my %int    = %$int_names;
     my $through;
@@ -235,71 +230,9 @@ sub infer_types ($ast, $names, $real, $int_names = {}) {
         }
     }
 
-    # Weak hint: compared with the thread index, a grid size or a loop counter.
-    my %loop;
-    walk($ast, sub ($n) { $loop{ $declared->{ refaddr $n } } = 1 if $n->{t} eq 'foreach' });
-    my $counter = sub ($e) {    # an int expression of those (and int literals), with at least one of them
-        my ($has, $ok) = (0, 1);
-        my $check;
-        $check = sub ($x) {
-            my $t = $x->{t};
-            if ($t eq 'var') {
-                my $k = $key_of->($x);
-                ($grid->{$k} || $loop{$k}) ? ($has = 1) : ($ok = 0);
-            }
-            elsif ($t eq 'num')                                          { $ok = 0 if $x->{float} }
-            elsif ($t eq 'bin' && $x->{op} =~ /\A(?:[-+*%&|^]|<<|>>)\z/) { $check->($x->{l}); $check->($x->{r}) }
-            elsif ($t eq 'un' && $x->{op} =~ /\A[-~]\z/)                 { $check->($x->{e}) }
-            else                                                         { $ok = 0 }
-        };
-        $check->($e);
-        return $has && $ok;
-    };
-    my (%float_use, %weak);
-    my $float_through;
-    $float_through = sub ($e) {
-        return unless $e;
-        my $t = $e->{t};
-        if    ($t eq 'var') { $float_use{ $key_of->($e) } = 1 }
-        elsif ($t eq 'bin' && $e->{op} =~ /\A(?:[-+*\/]|\*\*)\z/) {
-            $float_through->($e->{l});
-            $float_through->($e->{r});
-        }
-        elsif ($t eq 'un' && $e->{op} eq '-') { $float_through->($e->{e}) }
-        elsif ($t eq 'cond')                  { $float_through->($e->{a}); $float_through->($e->{b}) }
-        elsif ($t eq 'call')                  { $float_through->($_) for @{ $e->{args} } }
-        return;
-    };
-    walk(
-        $ast,
-        sub ($n) {
-            my $t = $n->{t};
-            my @operands =
-                  $t eq 'bin' && $n->{op} =~ /\A(?:[-+*\/<>]|\*\*|<=|>=|==|!=)\z/ ? @$n{qw(l r)}
-                : $t eq 'call'                                                    ? @{ $n->{args} }
-                : $t eq 'assign'                                                  ? $n->{rhs}
-                :                                                                   ();
-            my $source = ($t eq 'bin' && ($n->{op} eq '/' || $n->{op} eq '**'))
-                || ($t eq 'call' && $n->{name} ne 'int' && $n->{name} ne 'abs' && $n->{name} ne 'random');
-            walk($n, sub ($m) { $source = 1 if $m->{t} eq 'num' && $m->{float} }) unless $source;
-            $float_through->($_) for $source ? @operands : ();
-            if ($t eq 'bin' && $n->{op} =~ /\A(?:<=?|>=?|==|!=)\z/) {
-                for ([ $n->{l}, $n->{r} ], [ $n->{r}, $n->{l} ]) {
-                    my $collect;
-                    $collect = sub ($e) {
-                        my $et = $e->{t};
-                        if    ($et eq 'var')                            { $weak{ $key_of->($e) } = 1 }
-                        elsif ($et eq 'bin' && $e->{op} =~ /\A[-+*]\z/) { $collect->($e->{l}); $collect->($e->{r}) }
-                        elsif ($et eq 'un' && $e->{op} eq '-')          { $collect->($e->{e}) }
-                    };
-                    $collect->($_->[1]) if $counter->($_->[0]);
-                }
-            }
-        }
-    );
     my %array;
     walk($ast, sub ($n) { $array{ $key_of->($n) } = 1 if $n->{t} eq 'elem' });
-    return { map { $_ => (!$array{$_} && ($int{$_} || ($weak{$_} && !$float_use{$_})) ? 'i' : $real) } @$names };
+    return { map { $_ => (!$array{$_} && $int{$_} ? 'i' : $real) } @$names };
 }
 
 # Number of grid axes the kernel declares with my (...) = thread_index()
@@ -333,9 +266,10 @@ sub declared_function ($ast) {
 }
 
 # Replaces each $NAME of %$constants in the kernel with its value, an int
-# literal when the value is an integer in 32-bit range (2**31 .. 2**32 - 1
-# wraps around to a negative one, as the same literal in the source does),
-# otherwise a float one. Integer powers of literals are folded (fold_powers).
+# literal when the value is an integer in 32-bit range, otherwise a float
+# one: a constant is a number of the Perl side, so 3000000000 stays that
+# number (a 32-bit pattern such as 0x9e3779b9 must be given as the negative
+# int it stands for). Integer powers of literals are folded (fold_powers).
 sub substitute_constants ($ast, $constants, $barewords = {}) {
     my (%literal, %named);    # %named: also replaces $NAME (constant => { ... })
     for my $name (sort(keys %$constants), sort(keys %$barewords)) {
@@ -350,12 +284,6 @@ sub substitute_constants ($ast, $constants, $barewords = {}) {
             && abs($value) < 9**9**9;
         my $is_int = $value =~ /\A\s*[-+]?\d+\s*\z/;
         my $int    = $is_int && $value > -2**31 && $value < 2**31;    # -2**31 has no positive literal
-        if ($is_int && $value >= 2**31 && $value < 2**32) {
-
-            # an integer literal of the source in that range wraps around (Parser::_int_literal)
-            $literal{$name} = { t => 'num', value => $value - 2**32, float => 0 };
-            next;
-        }
         if ($is_int && $value == -2**31) {    # -2147483648 as the parser reads it: - of the wrapped 2147483648
             $literal{$name} = { t => 'un', op => '-', e => { t => 'num', value => -2**31, float => 0 } };
             next;
@@ -398,11 +326,13 @@ sub _int_literal_value ($e) {
     return undef;
 }
 
-# Replaces LITERAL ** NONNEGATIVE-LITERAL (both ints) by its exact value:
-# an int literal when it fits in 32 bits, otherwise a float literal. Perl
-# has no 32-bit ints, so 2 ** 32 is 4294967296, not the 0 that int
-# arithmetic would wrap to (10 ** 10 and 1.0 / 2 ** 32 are what they look
-# like); powers of variables still wrap like any int arithmetic.
+# Replaces LITERAL ** NONNEGATIVE-LITERAL (both ints) by the literal of its
+# exact value, read as the parser reads integer literals: up to 2**32 - 1 an
+# int (2 ** 31 wraps to -2147483648 like the literal 2147483648, so it works
+# as a bit mask), beyond that a float literal instead of the parser's error
+# (2 ** 32 is 4294967296, not the 0 that int arithmetic would wrap to, and
+# 10 ** 10 and 1.0 / 2 ** 32 are what they look like); powers of variables
+# still wrap like any int arithmetic.
 sub fold_powers ($node) {
     return unless ref $node;
     if (ref $node eq 'ARRAY') {
@@ -420,8 +350,11 @@ sub fold_powers ($node) {
     my $line = $node->{line};
     my %new;
 
-    if ($value == -2**31) {    # as the parser reads the literal 2147483648
-        %new = (t => 'num', value => $value, float => 0);
+    if ($value >= 2**31 && $value < 2**32 || $value == -2**31) {
+
+        # as the parser reads the same literal (Parser::_int_literal): 2 ** 31
+        # is the int 2147483648 wraps to, like the literal 2147483648
+        %new = (t => 'num', value => $value == -2**31 ? $value : $value - 2**32, float => 0);
     }
     else {
         my $num = { t => 'num', value => abs($value), float => $value > -2**31 && $value < 2**31 ? 0 : 1 };
@@ -905,6 +838,7 @@ sub _analyze_writes ($self) {
     $_->{covered} = $covered{ $_->{name} } && !$_->{read} ? 1 : 0 for @{ $self->{args} };
 
     # thread_axes: [ [ position in the array's indices, thread axis ], ... ]
+    # (a position may come with several axes: $o->[$i][$j] and $o->[$j][$i])
     # for an array that every thread stores into at its own thread index
     # (unconditionally, as for covered, but the array may also be read): the
     # array needs at least as many elements as the grid along those positions.
@@ -918,12 +852,12 @@ sub _analyze_writes ($self) {
         next unless $lhs->{t} eq 'elem';
         for my $k (0 .. $#{ $lhs->{idx} }) {
             my ($axis) = grep { $is_thread_var->($lhs->{idx}[$k], $_) } 0 .. $self->{dim} - 1;
-            $axes{ $lhs->{name} }{$k} = $axis if defined $axis;
+            $axes{ $lhs->{name} }{"$k $axis"} = [ $k, $axis ] if defined $axis;
         }
     }
     for my $arg (@{ $self->{args} }) {
         my $at = $axes{ $arg->{name} } // {};
-        $arg->{thread_axes} = [ map { [ $_, $at->{$_} ] } sort { $a <=> $b } keys %$at ];
+        $arg->{thread_axes} = [ map { $at->{$_} } sort keys %$at ];
     }
     return;
 }
