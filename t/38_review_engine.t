@@ -134,4 +134,15 @@ subtest 'the no usable GPU error does not name where perl died' => sub {
     like $err,   qr/ at \S*38_review_engine\.t line \d+/,        'it points at the caller';
 };
 
+subtest 'the GPU engine rejects arrays its 32-bit indices cannot address' => sub {
+    require PerCUDA::Engine::GPU;
+    require PerCUDA::Reduce;
+    ok lives { PerCUDA::Engine::GPU::_check_elements('array', [ 46340, 46340 ]) }, 'below 2**31 elements';
+    ok lives { PerCUDA::Engine::GPU::_check_elements('array', [ 2**31 - 1 ]) },    'the largest size';
+    like dies { PerCUDA::Engine::GPU::_check_elements("array 'a'", [ 65536, 32768 ]) },
+        qr/\APerCUDA: array 'a' has 2147483648 elements, more than the 2147483647 the GPU engine can index/,
+        'one more';
+    like PerCUDA::Reduce::cuda_source('sum', 'f'), qr/long long k = /, 'reductions count with 64 bits';
+};
+
 done_testing;

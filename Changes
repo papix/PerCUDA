@@ -86,3 +86,10 @@ v0.0.1 2026-12-06T14:09:11Z
       Poisson CG, Gray-Scott, N-body, Ising model, Black-Scholes, Monte Carlo
       option and pi, k-means); the research computations check their results
       against a known answer; benchmarks in author/
+    - An array that every thread stores to at its own thread index must
+      cover the grid (the same error on both engines, instead of ragged
+      results or out of bounds writes); integers beyond 2**53 convert to
+      float in one rounding on the perl engine, as on the GPU; POD inside a
+      :GPU sub is skipped; ndarrays of long double work on the GPU engine;
+      the no usable GPU error no longer names where perl died; the GPU
+      engine refuses arrays of 2**31 elements or more (32-bit indices)

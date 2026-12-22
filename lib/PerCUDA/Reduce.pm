@@ -55,7 +55,7 @@ extern "C" __global__ void $name(const $vin *__restrict__ in, const int *__restr
     int stride = gridDim.x * $THREADS;
     $acc a = 0;
     int ai = -1;
-    for (int k = blockIdx.x * $THREADS + tid; k < n; k += stride) {
+    for (long long k = blockIdx.x * $THREADS + tid; k < n; k += stride) {    // 64 bits: k + stride may pass 2**31
         $acc v = ($acc)in[k];
         int vi = $idx;
         $combine

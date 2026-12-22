@@ -1265,6 +1265,10 @@ numbers (undef, strings) give 0. An integer beyond 2**53 (or a string of
 digits) is rounded to the nearest float in one step, as the GPU engine does,
 not through a double first.
 
+=item * The GPU engine indexes arrays with 32-bit ints, so an array (or device
+array) with more than 2147483647 elements is refused with an error; the perl
+engine has no such limit.
+
 =item * Empty arrays are filled with zeros, and only the arrays in C<returns> (by
 default, every array the kernel writes) are changed for the caller (other
 arrays are copied first when needed).

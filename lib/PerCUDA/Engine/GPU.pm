@@ -210,7 +210,21 @@ sub make_array ($self, $data, $dims, $rank, $type) {
     return PerCUDA::Engine::guard(sub { $self->_make_array($data, $dims, $rank, $type) });
 }
 
+# Kernels index an array with 32-bit ints (a flat index of
+# (i) * size + (j) would overflow), so no array may have more elements than
+# fit. The perl engine has no such limit.
+my $MAX_ELEMENTS = 2**31 - 1;
+
+sub _check_elements ($what, $dims) {
+    my $n = 1;
+    $n *= $_ for @$dims;
+    Carp::croak("PerCUDA: $what has $n elements, more than the $MAX_ELEMENTS the GPU engine can index (32-bit indices)")
+        if $n > $MAX_ELEMENTS;
+    return;
+}
+
 sub _make_array ($self, $data, $dims, $rank, $type) {
+    _check_elements('array', $dims);
     my $bytes = $SIZE{$type};
     $bytes *= $_ for @$dims;
     my $buffer = $self->{context}->buffer(size => $bytes || 1);
@@ -305,6 +319,7 @@ sub _run ($self, @values) {
         }
         $shared{$key} = $i if defined $key;
 
+        _check_elements("array '$arg->{name}'", $dims);
         my $bytes = $SIZE{ $arg->{type} };
         $bytes *= $_ for @$dims;
         $buf{$i} = $self->_buffer($i, $bytes || 1);
