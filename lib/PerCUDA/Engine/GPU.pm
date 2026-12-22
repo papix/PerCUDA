@@ -5,7 +5,7 @@ use Carp         ();
 use Scalar::Util qw(blessed refaddr);
 use PerCUDA::Array;
 use PerCUDA::CodeGen::CUDA;
-use PerCUDA::Data qw(int32 ndarray_has_type is_ndarray int_ndarray store_ndarray);
+use PerCUDA::Data qw(int32 ndarray_has_type is_ndarray int_ndarray store_ndarray driver_ndarray);
 use PerCUDA::Compiler;
 use PerCUDA::Reduce;
 
@@ -122,9 +122,11 @@ sub _buffer ($self, $i, $size) {
 # driver checks the shape of a nested array; its message is reported like the
 # perl engine's, naming $what. An ndarray is copied as is, so a floating point
 # one for an int is converted first, to the low 32 bits the driver (and the
-# perl engine) store for nested arrays, instead of its C cast.
+# perl engine) store for nested arrays, instead of its C cast; a type the
+# driver has no element type for (long double) is converted to double first.
 sub _upload ($self, $buffer, $data, $type, $rank, $what) {
-    $data = int_ndarray($data) if $type eq 'i' && is_ndarray($data) && $data->type =~ /\A(?:float|double)\z/;
+    $data = driver_ndarray($data) if is_ndarray($data);
+    $data = int_ndarray($data)    if $type eq 'i' && is_ndarray($data) && $data->type =~ /\A(?:float|double)\z/;
     PerCUDA::Engine::attempt($what, sub { $buffer->write_array($data, type => $TYPE{$type}, rank => $rank) });
     return;
 }

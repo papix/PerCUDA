@@ -6,7 +6,7 @@ use Scalar::Util qw(blessed);
 use List::Util   ();
 use B            ();
 
-our @EXPORT_OK = qw(float32 shape zeros copy_array convert_array int32 is_ndarray ndarray_has_type
+our @EXPORT_OK = qw(float32 driver_ndarray shape zeros copy_array convert_array int32 is_ndarray ndarray_has_type
     type_code type_name removed_option check_ndarray store_ndarray int_ndarray pdl_type);
 
 # Errors point at the caller of the public method, not at the helpers.
@@ -194,6 +194,16 @@ sub check_ndarray ($ndarray, $what) {
     Carp::croak("PerCUDA: $what holds PDL bad values, which are not supported (replace them first)")
         if $ndarray->badflag && $ndarray->nbad;
     return;
+}
+
+# The ndarray as CUDA::DriverAPI can copy it: the types it has no element type
+# for (long double, half) are converted to double first, which is also what
+# the perl engine sees (unpdl gives doubles), and a copy then goes through the
+# usual conversion to the type of the array. The caller's ndarray is not
+# changed. Other ndarrays are returned as they are.
+sub driver_ndarray ($ndarray) {
+    return $ndarray unless "@{[ $ndarray->type ]}" =~ /\A(?:ldouble|half)\z/;
+    return $ndarray->convert(PDL::Type->new('double'));
 }
 
 # A copy of a floating point ndarray as a long one, with the values the

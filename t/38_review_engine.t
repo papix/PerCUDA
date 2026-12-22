@@ -102,4 +102,28 @@ subtest 'POD inside a :GPU sub is skipped' => sub {
     is with_pod([ 1, 2, 3 ], []), [ 2, 3, 4 ], 'the kernel runs';
 };
 
+subtest 'ndarrays of types the driver does not know' => sub {
+    skip_all('PDL is not installed') unless eval { require PDL::Lite; PDL::Lite->import; 1 };
+    for my $engine (ndarray_engines) {
+        for my $type (qw(float double int)) {
+            my $r = PerCUDA->new(
+                engine   => $engine,
+                argument => [ a => $type, o => $type ],
+                returns  => ['o'],
+                source   => 'my $i = thread_index(); $o->[$i] = $a->[$i] * 2;',
+            );
+            my $in  = PDL->pdl(PDL::Type->new('ldouble'), [ 1, 2, 3 ]);
+            my $out = PDL->pdl(PDL::Type->new('ldouble'), [ 0, 0, 0 ]);
+            $r->run($in, $out);
+            is $out->type . '', 'ldouble',   "$engine/$type: the output keeps its type";
+            is $out->unpdl,     [ 2, 4, 6 ], "$engine/$type: results are written back";
+        }
+    }
+    my $ld = PDL->pdl(PDL::Type->new('ldouble'), [ 1.5, 2 ]);
+    is PerCUDA::Data::driver_ndarray($ld)->type . '', 'double',  'converted for the driver';
+    is $ld->type . '',                                'ldouble', 'the caller\'s ndarray is not changed';
+    my $f = PDL->pdl(PDL::Type->new('float'), [1]);
+    ref_is PerCUDA::Data::driver_ndarray($f), $f, 'supported types are passed as they are';
+};
+
 done_testing;
