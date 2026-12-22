@@ -834,6 +834,14 @@ the grid and is filled with zeros. Returns the arrays in C<returns>
 (the first one in scalar context). The caller's arrays in C<returns> are also updated
 in place.
 
+An array the kernel stores to at the thread index, unconditionally (as in
+C<< $o->[$i][$j] = ... >> at the top level of the kernel), must have at least
+as many elements as the grid along the dimensions indexed by thread index,
+or C<run> dies, naming the array (a smaller one would be written out of
+bounds). Larger arrays are fine, and so are empty ones, which take the shape
+of the grid. Arrays indexed in any other way (lookup tables, stores under a
+condition) are not checked: with C<check> they are reported when accessed.
+
 When calling C<run> repeatedly, passing the same output array every time is
 faster than a new C<[]>: the GPU engine fills it in place, reusing its rows
 and scalars.
@@ -1253,7 +1261,9 @@ nan giving 0; an int compared with a float is converted to float first.
 =item * The arrays and scalars passed to C<run> are converted as the GPU
 stores them: C<int> values keep their low 32 bits (nan and -inf give 0, inf
 -1), C<float> values are rounded to single precision, and values that are not
-numbers (undef, strings) give 0.
+numbers (undef, strings) give 0. An integer beyond 2**53 (or a string of
+digits) is rounded to the nearest float in one step, as the GPU engine does,
+not through a double first.
 
 =item * Empty arrays are filled with zeros, and only the arrays in C<returns> (by
 default, every array the kernel writes) are changed for the caller (other

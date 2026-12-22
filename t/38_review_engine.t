@@ -1,0 +1,89 @@
+use v5.40;
+use Test2::V0;
+use lib 't/lib';
+use PerCUDATest;
+use PerCUDA;
+use PerCUDA::Data ();
+
+my sub runner ($engine, %args) {
+    return PerCUDA->new(
+        engine   => $engine,
+        argument => [ a => 'float', o => 'float' ],
+        returns  => ['o'],
+        source   => 'my ($i, $j) = thread_index(); $o->[$i][$j] = $a->[$i][$j] + 1;',
+        %args,
+    );
+}
+
+subtest 'an array stored at the thread index must cover the grid' => sub {
+    for my $engine (both_engines) {
+        my $r = runner($engine);
+        for my $o ([ [ 0, 0 ], [ 0, 0 ], [ 0, 0 ] ], [ [ 0, 0, 0 ] ]) {
+            my $err = dies { $r->run([ [ 1, 2, 3 ], [ 4, 5, 6 ] ], $o) };
+            like $err, qr/\APerCUDA: array 'o' has \d+ elements along dimension \d .* grid \(2 x 3\)/,
+                "$engine: too small";
+            like $err, qr/ at \S*38_review_engine\.t line \d+/, "$engine: points at the caller";
+        }
+        is $r->run([ [ 1, 2 ], [ 3, 4 ] ], []), [ [ 2, 3 ], [ 4, 5 ] ], "$engine: an empty output is sized to the grid";
+        my $big = $r->run([ [ 1, 2 ], [ 3, 4 ] ], [ [ 0, 0, 7 ], [ 0, 0, 7 ], [ 0, 0, 7 ] ]);
+        is $big, [ [ 2, 3, 7 ], [ 4, 5, 7 ], [ 0, 0, 7 ] ], "$engine: a larger output keeps its own shape";
+
+        my $pc  = PerCUDA->context(engine => $engine);
+        my $dev = $pc->array(type => 'float', dims => [ 2, 2 ]);
+        like dies { $r->run([ [ 1, 2, 3 ], [ 4, 5, 6 ] ], $dev) }, qr/array 'o' has 2 elements along dimension 1 /,
+            "$engine: a device array smaller than the grid";
+    }
+};
+
+subtest 'arrays that are not indexed by the thread are not checked' => sub {
+    for my $engine (both_engines) {
+        my $r = PerCUDA->new(
+            engine   => $engine,
+            size     => 'o',
+            argument => [ t => 'float', o => 'float' ],
+            returns  => ['o'],
+            source   => 'my $i = thread_index(); $o->[$i] = $t->[$i % 2];',
+        );
+        is $r->run([ 5, 6 ], [ 0, 0, 0, 0 ]), [ 5, 6, 5, 6 ], "$engine: a lookup table";
+        my $g = PerCUDA->new(
+            engine   => $engine,
+            size     => 'a',
+            argument => [ a => 'float', o => 'float' ],
+            returns  => ['o'],
+            source   => 'my $i = thread_index(); if ($i < 2) { $o->[$i] = $a->[$i] }',
+        );
+        is $g->run([ 1, 2, 3, 4 ], [ 0, 0 ]), [ 1, 2 ], "$engine: a guarded store";
+    }
+};
+
+subtest 'integers beyond 2**53 convert to float in one rounding' => sub {
+    my $v   = (1 << 60) + (1 << 36) + 1;    # a double gives 2**60 first, the nearest float is 2**60 + 2**37
+    my $up  = 2**60 + 2**37;
+    my $tie = (1 << 60) + (1 << 36);    # exactly between two floats: even
+    my $big = 18446744073709551615;    # a UV
+    my $low = -9223372036854775807 - 1;
+    my @in  = ($v, -$v, "$v", "-$v", $tie, $big, $low, 16777217, 16777219, 5, 2.5, 1e30, "7");
+    my @want =
+        ($up, -$up, $up, -$up, 2**60, 2**64, -2**63, 16777216, 16777220, 5, 2.5, unpack('f', pack('f', 1e30)), 7);
+    for my $engine (both_engines) {
+        my $pc = PerCUDA->context(engine => $engine);
+        is $pc->array([ \@in ], type => 'float')->get, [ \@want ], "$engine: array elements";
+        is $pc->array(type => 'float', dims => [1])->fill($v)->get, [$up], "$engine: fill";
+        my $r = PerCUDA->new(
+            engine   => $engine,
+            size     => 'o',
+            argument => [ k => 'float', o => 'float' ],
+            returns  => ['o'],
+            source   => 'my $i = thread_index(); $o->[$i] = $k;',
+        );
+        is $r->run($v,   [0]), [$up], "$engine: scalar argument";
+        is $r->run("$v", [0]), [$up], "$engine: scalar argument given as a string";
+    }
+    my $nan = 9**9**9 / 9**9**9;
+    is PerCUDA::Data::convert_array([ [ $nan, $v ] ], 2, 'f')->[0][1], $up,
+        'a leading nan does not hide a large integer';
+    is PerCUDA::Data::convert_array([ [ 1.5, 0.1 ] ], 2, 'f')->[0], [ 1.5, unpack('f', pack('f', 0.1)) ],
+        'small values are as before';
+};
+
+done_testing;

@@ -44,7 +44,7 @@ sub generate ($self) {
     for my $arg (grep { $_->{kind} eq 'scalar' } @{ $an->args }) {
         my $value = "\$p_$arg->{name}";
         $value = $arg->{type} eq 'i' ? "(PerCUDA::Data::int32($value))[0]" : "(0 + $value)";
-        $value = $self->_round('f', $value) if $arg->{type} eq 'f';
+        $value = "PerCUDA::Data::float32($value)" if $arg->{type} eq 'f' && $self->{exact};
         $out .= "    my \$v_$arg->{name} = $value;\n";
     }
 

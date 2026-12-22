@@ -706,6 +706,28 @@ sub _analyze_writes ($self) {
         $covered{ $lhs->{name} } = 1;
     }
     $_->{covered} = $covered{ $_->{name} } && !$_->{read} ? 1 : 0 for @{ $self->{args} };
+
+    # thread_axes: [ [ position in the array's indices, thread axis ], ... ]
+    # for an array that every thread stores into at its own thread index
+    # (unconditionally, as for covered, but the array may also be read): the
+    # array needs at least as many elements as the grid along those positions.
+    my %axes;
+    for my $stmt (@{ $self->{ast}{body} }) {
+        my $returns = 0;
+        walk($stmt, sub ($n) { $returns = 1 if $n->{t} eq 'return' });
+        last if $returns;
+        next unless $fixed && $stmt->{t} eq 'expr' && $stmt->{e}{t} eq 'assign';
+        my $lhs = $stmt->{e}{lhs};
+        next unless $lhs->{t} eq 'elem';
+        for my $k (0 .. $#{ $lhs->{idx} }) {
+            my ($axis) = grep { $is_thread_var->($lhs->{idx}[$k], $_) } 0 .. $self->{dim} - 1;
+            $axes{ $lhs->{name} }{$k} = $axis if defined $axis;
+        }
+    }
+    for my $arg (@{ $self->{args} }) {
+        my $at = $axes{ $arg->{name} } // {};
+        $arg->{thread_axes} = [ map { [ $_, $at->{$_} ] } sort { $a <=> $b } keys %$at ];
+    }
     return;
 }
 
