@@ -26,7 +26,8 @@ our @FUNCTIONS = qw(exp log sin cos atan2 pow);
 
 # not for kernels: the reduction of huge arguments, a function of its own so
 # that sin and cos keep a small frame for the usual arguments
-my @INTERNAL = qw(trig_r trig_q);
+my @INTERNAL    = qw(trig);
+my %TWO_RESULTS = (trig => 1);    # returns (r, q): by return value and pointer in CUDA, a list in Perl
 
 # ---- constants ----
 
@@ -270,12 +271,11 @@ sub _functions ($t) {
             [ set => 'q', [ '-', 'n', [ '*', 'FOUR', [ floor => [ '*', 'n', 'QUARTER' ] ] ] ] ];
         return @st;
     }
-    $f{trig_r} = [ reduce_huge(), [ ret => 'r' ] ];
-    $f{trig_q} = [ reduce_huge(), [ ret => 'q' ] ];
+    $f{trig} = [ reduce_huge(), [ ret2 => 'r', 'q' ] ];
     my @reduce = (
         [
             if => [ '>', [ fabs => 'x' ], 'PH_MIN' ],
-            [ [ set => 'r', [ call => 'trig_r', 'x' ] ], [ set => 'q', [ call => 'trig_q', 'x' ] ] ],
+            [ [ call2 => 'r', 'q', 'trig', 'x' ] ],
             [
                 [ set => 'n', [ floor => [ '+', [ '*', 'x', 'INV_PIO2' ], 'HALF' ] ] ],
                 [ set => 'r', [ '-', 'x', [ '*', 'n',    'PIO2_1' ] ] ],
@@ -446,14 +446,13 @@ sub _functions ($t) {
 }
 
 my %ARGS = (
-    trig_r => ['x'],
-    trig_q => ['x'],
-    exp    => ['x'],
-    log    => ['x'],
-    sin    => ['x'],
-    cos    => ['x'],
-    atan2  => [ 'y', 'x' ],
-    pow    => [ 'x', 'y' ]
+    trig  => ['x'],
+    exp   => ['x'],
+    log   => ['x'],
+    sin   => ['x'],
+    cos   => ['x'],
+    atan2 => [ 'y', 'x' ],
+    pow   => [ 'x', 'y' ]
 );
 my %LITERAL = (ZERO => 0, MONE => -1, HALF => 0.5, QUARTER => 0.25, ONE => 1, TWO => 2, THREE => 3, FOUR => 4);
 
@@ -463,7 +462,7 @@ sub _vars ($stmts, $seen = {}) {
     for my $s (@$stmts) {
         next unless ref $s eq 'ARRAY';
         $seen->{ $s->[1] } = 1 if $s->[0] eq 'set';
-        @$seen{ $s->[1], $s->[2] } = (1, 1) if $s->[0] eq 'frexp';
+        @$seen{ $s->[1], $s->[2] } = (1, 1) if $s->[0] eq 'frexp' || $s->[0] eq 'call2';
         if ($s->[0] eq 'if') { _vars($s->[2], $seen); _vars($s->[3] // [], $seen) }
     }
     return $seen;
@@ -502,8 +501,10 @@ sub _c_stmts ($t, $stmts, $ind) {
     my $out = '';
     for my $s (@$stmts) {
         my ($op, @a) = @$s;
-        if    ($op eq 'set') { $out .= "$ind$a[0] = " . _c_expr($t, $a[1]) . ";\n" }
-        elsif ($op eq 'ret') { $out .= "${ind}return " . _c_expr($t, $a[0]) . ";\n" }
+        if    ($op eq 'set')   { $out .= "$ind$a[0] = " . _c_expr($t, $a[1]) . ";\n" }
+        elsif ($op eq 'ret')   { $out .= "${ind}return " . _c_expr($t, $a[0]) . ";\n" }
+        elsif ($op eq 'call2') { $out .= "$ind$a[0] = percuda_$a[2]_$t($a[3], &$a[1]);\n" }
+        elsif ($op eq 'ret2')  { $out .= "$ind*percuda_second = $a[1];\n${ind}return $a[0];\n" }
         elsif ($op eq 'frexp') {
             my $fn = $t eq 'f' ? 'frexpf' : 'frexp';
             $out .= "$ind\{ int percuda_e; $a[0] = $fn($a[2], &percuda_e); $a[1] = percuda_e; }\n";
@@ -518,23 +519,43 @@ sub _c_stmts ($t, $stmts, $ind) {
     return $out;
 }
 
-# CUDA C++ definitions of percuda_<name>_f and percuda_<name>_d.
-sub c_prelude () {
+# CUDA C++ definitions of percuda_<name>_f and percuda_<name>_d. With the
+# text of a kernel, only the functions it uses (and what they call).
+sub c_prelude ($kernel = undef) {
     my $out = '';
     for my $t (qw(f d)) {
         my $ctype = $t eq 'f' ? 'float' : 'double';
         my $f     = _functions($t);
+        my (@names, %text);
         for my $name (@INTERNAL, @FUNCTIONS) {
             my @params = map { "$ctype $_" } @{ $ARGS{$name} };
-            my %vars   = %{ _vars($f->{$name}) };
+            push @params, "$ctype *percuda_second" if $TWO_RESULTS{$name};
+            my %vars = %{ _vars($f->{$name}) };
             delete @vars{ @{ $ARGS{$name} } };
             my $decl = %vars ? "    $ctype " . join(', ', sort keys %vars) . ";\n" : '';
-            $out .=
+            push @names, $name;
+            $text{$name} =
                   "static __device__ $ctype percuda_${name}_$t("
                 . join(', ', @params)
                 . ") {\n$decl"
                 . _c_stmts($t, $f->{$name}, '    ') . "}\n";
         }
+        my %keep = map { $_ => 1 } @names;
+        if (defined $kernel) {
+            %keep = ();
+            my $seen = $kernel;
+            my $more = 1;
+            while ($more) {
+                $more = 0;
+                for my $name (@names) {
+                    next if $keep{$name} || $seen !~ /\bpercuda_${name}_$t\(/;
+                    $keep{$name} = 1;
+                    $seen .= $text{$name};
+                    $more = 1;
+                }
+            }
+        }
+        $out .= $text{$_} for grep { $keep{$_} } @names;
     }
     return $out;
 }
@@ -581,6 +602,8 @@ sub _pl_stmts ($t, $stmts, $ind) {
         if    ($op eq 'set')   { $out .= "$ind\$$a[0] = " . _pl_expr($t, $a[1]) . ";\n" }
         elsif ($op eq 'ret')   { $out .= "${ind}return " . _pl_expr($t, $a[0]) . ";\n" }
         elsif ($op eq 'frexp') { $out .= "$ind(\$$a[0], \$$a[1]) = POSIX::frexp(\$$a[2]);\n" }
+        elsif ($op eq 'call2') { $out .= "$ind(\$$a[0], \$$a[1]) = PerCUDA::Math::$a[2]_$t(\$$a[3]);\n" }
+        elsif ($op eq 'ret2')  { $out .= "${ind}return (\$$a[0], \$$a[1]);\n" }
         elsif ($op eq 'if') {
             $out .= "${ind}if (" . _pl_expr($t, $a[0]) . ") {\n" . _pl_stmts($t, $a[1], "$ind    ") . "$ind}";
             $out .= " else {\n" . _pl_stmts($t, $a[2], "$ind    ") . "$ind}" if $a[2];
