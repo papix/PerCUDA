@@ -8,6 +8,17 @@ Revision history for Perl extension PerCUDA
       arguments are reduced with the bits of 2/pi (Payne and Hanek) using
       only the operations PerCUDA::Math allows, identically on both engines
       and unchanged below 1.3e4 (single) and 2e8 (double)
+    - BREAKING: input values that cannot be stored are errors instead of
+      being wrapped or read as 0, on both engines, for the arrays of run,
+      array and set, for fill and for scalar arguments, with the messages of
+      CUDA::DriverAPI v0.1.0 (reported at the caller). An int cuts a fraction
+      toward zero (3.7 gives 3) and croaks on nan, inf, text that is not a
+      number and numbers outside -2147483648..2147483647 (it used to keep
+      the low 32 bits); a float or double croaks on text that is not a number
+      (the perl engine read it as 0 with a warning); undef is still 0
+    - A float or double ndarray for an int argument is converted by PDL
+      itself on both engines
+    - The GPU engine requires CUDA::DriverAPI v0.1.0 or later
     - The perl engine no longer warns "Useless use of ... in void context"
       for a kernel that uses && or || as a statement (e.g. a bare modulus
       as the left operand, also when it is converted to float); a useless
