@@ -24,6 +24,10 @@ no warnings 'recursion';
 
 our @FUNCTIONS = qw(exp log sin cos atan2 pow);
 
+# not for kernels: the reduction of huge arguments, a function of its own so
+# that sin and cos keep a small frame for the usual arguments
+my @INTERNAL = qw(trig_r trig_q);
+
 # ---- constants ----
 
 sub _f32 ($v) { return unpack 'f', pack 'f', $v }
@@ -266,10 +270,12 @@ sub _functions ($t) {
             [ set => 'q', [ '-', 'n', [ '*', 'FOUR', [ floor => [ '*', 'n', 'QUARTER' ] ] ] ] ];
         return @st;
     }
+    $f{trig_r} = [ reduce_huge(), [ ret => 'r' ] ];
+    $f{trig_q} = [ reduce_huge(), [ ret => 'q' ] ];
     my @reduce = (
         [
             if => [ '>', [ fabs => 'x' ], 'PH_MIN' ],
-            [ reduce_huge() ],
+            [ [ set => 'r', [ call => 'trig_r', 'x' ] ], [ set => 'q', [ call => 'trig_q', 'x' ] ] ],
             [
                 [ set => 'n', [ floor => [ '+', [ '*', 'x', 'INV_PIO2' ], 'HALF' ] ] ],
                 [ set => 'r', [ '-', 'x', [ '*', 'n',    'PIO2_1' ] ] ],
@@ -439,7 +445,16 @@ sub _functions ($t) {
     return \%f;
 }
 
-my %ARGS    = (exp  => ['x'], log => ['x'], sin => ['x'], cos => ['x'], atan2 => [ 'y', 'x' ], pow => [ 'x', 'y' ]);
+my %ARGS = (
+    trig_r => ['x'],
+    trig_q => ['x'],
+    exp    => ['x'],
+    log    => ['x'],
+    sin    => ['x'],
+    cos    => ['x'],
+    atan2  => [ 'y', 'x' ],
+    pow    => [ 'x', 'y' ]
+);
 my %LITERAL = (ZERO => 0, MONE => -1, HALF => 0.5, QUARTER => 0.25, ONE => 1, TWO => 2, THREE => 3, FOUR => 4);
 
 # ---- rendering ----
@@ -509,7 +524,7 @@ sub c_prelude () {
     for my $t (qw(f d)) {
         my $ctype = $t eq 'f' ? 'float' : 'double';
         my $f     = _functions($t);
-        for my $name (@FUNCTIONS) {
+        for my $name (@INTERNAL, @FUNCTIONS) {
             my @params = map { "$ctype $_" } @{ $ARGS{$name} };
             my %vars   = %{ _vars($f->{$name}) };
             delete @vars{ @{ $ARGS{$name} } };
@@ -586,7 +601,7 @@ sub perl_source () {
     my $out = "package PerCUDA::Math;\nno warnings qw(uninitialized numeric);\n";
     for my $t (qw(f d)) {
         my $f = _functions($t);
-        for my $name (@FUNCTIONS) {
+        for my $name (@INTERNAL, @FUNCTIONS) {
             my @args = @{ $ARGS{$name} };
             my %vars = %{ _vars($f->{$name}) };
             delete @vars{@args};
