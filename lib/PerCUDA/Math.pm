@@ -17,10 +17,10 @@ no warnings 'recursion';
 # GPU, so the two engines give bit-identical results.
 #
 # Accuracy (t/12_math.t measures it): exp about 1 ulp, log and atan2 about 3,
-# sin and cos about 2 within about 1.3e4 (single) or 2e8 (double), pow about
-# 3 ulp for moderate results but up to about 6 (single) or 26 (double) near
-# overflow; larger arguments of sin and cos lose precision, identically on
-# both engines.
+# sin and cos about 2 (about 1.3 measured) for every finite argument, pow
+# about 3 ulp for moderate results but up to about 6 (single) or 26 (double)
+# near overflow. Beyond 1.3e4 (single) or 2e8 (double) sin and cos reduce the
+# argument with the bits of 2/pi (Payne and Hanek) instead of pi/2 in parts.
 
 our @FUNCTIONS = qw(exp log sin cos atan2 pow);
 
@@ -86,7 +86,51 @@ for my $t (qw(f d)) {
     $CONST{$t}{"C$_"} = (-1)**$_ / _factorial(2 * $_)     for 1 .. $n->{cos};
     $CONST{$t}{"A$_"} = (-1)**$_ / (2 * $_ + 1)           for 0 .. $n->{atan} - 1;
 }
-$CONST{f}{$_} = _f32($CONST{f}{$_}) for keys %{ $CONST{f} };
+
+# ---- range reduction of huge arguments (Payne and Hanek) ----
+#
+# Beyond PH_MIN the Cody-Waite reduction above loses its precision. There,
+# x = m 2^e is multiplied by the bits of 2/pi that matter for it: the product
+# is split into pieces of at most 2 * bits bits, every piece is exact, and
+# the sum keeps the whole quadrant and the first bits of the fraction. A table
+# of 2/pi in $TWO_OVER_PI (hexadecimal, 1240 bits) holds more than DBL_MAX
+# needs. bits is the chunk width: a half of m (floor to bits bits, and the
+# rest) times a chunk is exact in the type's own precision.
+
+# 1240 bits of 2/pi = 0.A2F9836E...
+our $TWO_OVER_PI = join '',
+    'a2f9836e4e441529fc2757d1f534ddc0db6295993c439041fe5163abdebbc561',
+    'b7246e3a424dd2e006492eea09d1921cfe1deb1cb129a73ee88235f52ebb4484',
+    'e99c7026b45f7e413991d639835339f49c845f8bbdf9283b1ff897ffde05980f',
+    'ef2f118b5a0a6d1f6d367ecf27cb09b74f463f669e5fea2d7527bac7ebe5f17b',
+    '3d0739f78a5292ea6bfb5fb11f8d5d0856033046fc7b6babf0cfbc';
+
+my %PH = (
+    f => { bits => 12, p => 24, K => 10, max_e => 128,  min => 12800 },
+    d => { bits => 26, p => 53, K => 9,  max_e => 1024, min => 2e8 },
+);
+my $PH_PASSES = 3;    # error-free summation passes over the pieces
+{
+    my $bits = unpack 'B*', pack 'H*', $TWO_OVER_PI;
+    for my $t (qw(f d)) {
+        my ($cb, $p, $K) = @{ $PH{$t} }{qw(bits p K)};
+        my $kmax = int(($PH{$t}{max_e} - $p - 2) / $cb);    # the first chunk of the window at the largest exponent
+        $PH{$t}{kmax} = $kmax;
+        Carp::croak('PerCUDA: 2/pi table too short') if length($bits) < ($kmax + $K) * $cb;
+        $CONST{$t}{PH_MIN}  = $PH{$t}{min};
+        $CONST{$t}{PHS}     = $cb;
+        $CONST{$t}{PHNS}    = -$cb;
+        $CONST{$t}{"PHC$_"} = oct('0b' . substr($bits, $_ * $cb, $cb)) for 0 .. $kmax + $K - 1;
+        $CONST{$t}{"PHB$_"} = $cb * ($_ + 1)                           for 0 .. $kmax;    # exponent of chunk $_ + 1
+        $CONST{$t}{"PHT$_"} = $p + 2 + $cb * ($_ + 1) for 0 .. $kmax;    # e < PHT$_: window starts at <= $_
+        $CONST{$t}{"PHI$_"} = $cb * $_ for 1 .. $K - 1;
+    }
+}
+$CONST{d}{PIO2_H} = $PI / 2;
+$CONST{d}{PIO2_L} = 6.123233995736766e-17;    # pi/2 - PIO2_H
+$CONST{f}{PIO2_H} = _f32($PI / 2);
+$CONST{f}{PIO2_L} = $PI / 2 - $CONST{f}{PIO2_H} + 6.123233995736766e-17;
+$CONST{f}{$_}     = _f32($CONST{f}{$_}) for keys %{ $CONST{f} };
 
 # ---- the functions as syntax trees ----
 #
@@ -128,13 +172,113 @@ sub _functions ($t) {
         [ set => 'l', [ '*', [ '+', 's', 's' ], 'p' ] ],
         [ ret => [ '+', [ '*', 'e', 'LN2_HI' ], [ '+', 'l', [ '*', 'e', 'LN2_LO' ] ] ] ],
     ];
+
+    # pow(x, y) = exp(y log x). The error of log x is multiplied by y log x, so
+    # log x and the product are carried as hi + lo pairs (Dekker's exact
+    # products, which need no fused multiply-add) and exp(hi + lo) is
+    # exp(hi) (1 + lo).
+    my sub split_into ($v, $hi, $lo) {    # $v = $hi + $lo with half-width $hi
+        return (
+            [ set => "${hi}c", [ '*', 'SPLIT',  $v ] ],
+            [ set => $hi,      [ '-', "${hi}c", [ '-', "${hi}c", $v ] ] ],
+            [ set => $lo,      [ '-', $v,       $hi ] ],
+        );
+    }
+    my sub two_prod ($a, $b, $p, $err) {    # $p + $err = $a * $b exactly
+        return (
+            [ set => $p, [ '*', $a, $b ] ],
+            split_into($a, 'ah', 'al'),
+            split_into($b, 'bh', 'bl'),
+            [
+                set => $err,
+                [
+                    '+',
+                    [ '+', [ '+', [ '-', [ '*', 'ah', 'bh' ], $p ], [ '*', 'ah', 'bl' ] ], [ '*', 'al', 'bh' ] ],
+                    [ '*', 'al',                                                           'bl' ]
+                ]
+            ],
+        );
+    }
+    my sub two_sum ($a, $b, $s, $err) {    # $s + $err = $a + $b exactly
+        return (
+            [ set => $s,   [ '+', $a,                             $b ] ],
+            [ set => 'bv', [ '-', $s,                             $a ] ],
+            [ set => $err, [ '+', [ '-', $a, [ '-', $s, 'bv' ] ], [ '-', $b, 'bv' ] ] ],
+        );
+    }
+    my sub reduce_huge () {
+        my ($cb, $p, $K, $kmax) = @{ $PH{$t} }{qw(bits p K kmax)};
+
+        # the chunks of 2/pi for the exponent: a binary search for the first one
+        my sub window ($lo, $hi) {
+            if ($lo == $hi) {
+                return ([ set => 'sb', [ '-', 'e', "PHB$lo" ] ],
+                    map { [ set => "w$_", 'PHC' . ($lo + $_) ] } 0 .. $K - 1);
+            }
+            my $mid = int(($lo + $hi) / 2);
+            return [ if => [ '<', 'e', "PHT$mid" ], [ __SUB__->($lo, $mid) ], [ __SUB__->($mid + 1, $hi) ] ];
+        }
+        my @st = (
+            [ set   => 'ax', [ fabs => 'x' ] ],
+            [ frexp => 'm',  'e', 'ax' ],
+            [ set   => 'mh', [ ldexp => [ floor => [ ldexp => 'm', 'PHS' ] ], 'PHNS' ] ],
+            [ set   => 'ml', [ '-', 'm', 'mh' ] ],
+            window(0, $kmax),
+        );
+
+        # x 2/pi = sum over the chunks of (mh + ml) w_i 2^(sb - bits i), each
+        # product exact, each reduced modulo 4 (exactly: the pieces are
+        # nonnegative), the smallest first
+        my @v;
+        for my $i (reverse 0 .. $K - 1) {
+            for my $h (qw(ml mh)) {
+                my $j = @v;
+                push @st,
+                    [ set => "u$j", [ ldexp => [ '*', $h, "w$i" ], $i ? [ '-', 'sb', "PHI$i" ] : 'sb' ] ],
+                    [ set => "v0_$j", [ '-', "u$j", [ '*', 'FOUR', [ floor => [ '*', "u$j", 'QUARTER' ] ] ] ] ];
+                push @v, "v0_$j";
+            }
+        }
+
+        # error-free passes: the vector keeps its exact sum, and its entries
+        # shrink to the total, then its first error, then much smaller ones
+        for my $pass (1 .. $PH_PASSES) {
+            my ($run, @q) = $v[0];
+            for my $i (1 .. $#v) {
+                push @st, two_sum($v[$i], $run, "a${pass}_$i", "q${pass}_$i");
+                $run = "a${pass}_$i";
+                push @q, "q${pass}_$i";
+            }
+            @v = (@q, $run);
+        }
+        push @st,
+            [ set => 'nn', [ floor => [ '+', $v[-1], 'HALF' ] ] ],
+            [ set => 'ra', [ '-', $v[-1], 'nn' ] ],
+            two_sum('ra', $v[-2], 'rs', 'rt');
+        push @st, [ set => 'rt', [ '+', 'rt', $v[$_] ] ] for reverse 0 .. $#v - 2;
+
+        # y = (rs + rt) pi/2, rounded once
+        push @st,
+            two_prod('rs', 'PIO2_H', 'yp', 'ype'),
+            [ set => 'r', [ '+', 'yp', [ '+', 'ype', [ '+', [ '*', 'rs', 'PIO2_L' ], [ '*', 'rt', 'PIO2_H' ] ] ] ] ],
+            [ set => 'r', [ if_x_negative => 'x', [ neg => 'r' ], 'r' ] ],
+            [ set => 'n', [ if_x_negative => 'x', [ neg => 'nn' ], 'nn' ] ],
+            [ set => 'q', [ '-', 'n', [ '*', 'FOUR', [ floor => [ '*', 'n', 'QUARTER' ] ] ] ] ];
+        return @st;
+    }
     my @reduce = (
-        [ set => 'n', [ floor => [ '+', [ '*', 'x', 'INV_PIO2' ], 'HALF' ] ] ],
-        [ set => 'r', [ '-', 'x',   [ '*', 'n',    'PIO2_1' ] ] ],
-        [ set => 'r', [ '-', 'r',   [ '*', 'n',    'PIO2_2' ] ] ],
-        [ set => 'r', [ '-', 'r',   [ '*', 'n',    'PIO2_3' ] ] ],
-        [ set => 'r', [ '-', 'r',   [ '*', 'n',    'PIO2_4' ] ] ],
-        [ set => 'q', [ '-', 'n',   [ '*', 'FOUR', [ floor => [ '*', 'n', 'QUARTER' ] ] ] ] ],
+        [
+            if => [ '>', [ fabs => 'x' ], 'PH_MIN' ],
+            [ reduce_huge() ],
+            [
+                [ set => 'n', [ floor => [ '+', [ '*', 'x', 'INV_PIO2' ], 'HALF' ] ] ],
+                [ set => 'r', [ '-', 'x', [ '*', 'n',    'PIO2_1' ] ] ],
+                [ set => 'r', [ '-', 'r', [ '*', 'n',    'PIO2_2' ] ] ],
+                [ set => 'r', [ '-', 'r', [ '*', 'n',    'PIO2_3' ] ] ],
+                [ set => 'r', [ '-', 'r', [ '*', 'n',    'PIO2_4' ] ] ],
+                [ set => 'q', [ '-', 'n', [ '*', 'FOUR', [ floor => [ '*', 'n', 'QUARTER' ] ] ] ] ],
+            ]
+        ],
         [ set => 'z', [ '*', 'r',   'r' ] ],
         [ set => 's', [ '+', 'r',   [ '*', [ '*', 'r', 'z' ], _horner('z', $t, 'S', 1, $n->{sin}) ] ] ],
         [ set => 'c', [ '+', 'ONE', [ '*', 'z',               _horner('z', $t, 'C', 1, $n->{cos}) ] ] ],
@@ -193,39 +337,6 @@ sub _functions ($t) {
         [ ret => signed('a') ],
     ];
 
-    # pow(x, y) = exp(y log x). The error of log x is multiplied by y log x, so
-    # log x and the product are carried as hi + lo pairs (Dekker's exact
-    # products, which need no fused multiply-add) and exp(hi + lo) is
-    # exp(hi) (1 + lo).
-    my sub split_into ($v, $hi, $lo) {    # $v = $hi + $lo with half-width $hi
-        return (
-            [ set => "${hi}c", [ '*', 'SPLIT',  $v ] ],
-            [ set => $hi,      [ '-', "${hi}c", [ '-', "${hi}c", $v ] ] ],
-            [ set => $lo,      [ '-', $v,       $hi ] ],
-        );
-    }
-    my sub two_prod ($a, $b, $p, $err) {    # $p + $err = $a * $b exactly
-        return (
-            [ set => $p, [ '*', $a, $b ] ],
-            split_into($a, 'ah', 'al'),
-            split_into($b, 'bh', 'bl'),
-            [
-                set => $err,
-                [
-                    '+',
-                    [ '+', [ '+', [ '-', [ '*', 'ah', 'bh' ], $p ], [ '*', 'ah', 'bl' ] ], [ '*', 'al', 'bh' ] ],
-                    [ '*', 'al',                                                           'bl' ]
-                ]
-            ],
-        );
-    }
-    my sub two_sum ($a, $b, $s, $err) {    # $s + $err = $a + $b exactly
-        return (
-            [ set => $s,   [ '+', $a,                             $b ] ],
-            [ set => 'bv', [ '-', $s,                             $a ] ],
-            [ set => $err, [ '+', [ '-', $a, [ '-', $s, 'bv' ] ], [ '-', $b, 'bv' ] ] ],
-        );
-    }
     $f{pow} = [
 
         # C99 Annex F: pow(x, +-0) and pow(1, y) are 1 even for nan, and so is
@@ -523,8 +634,12 @@ engines give bit for bit identical results.
 
 Measured against a long double reference, the errors are about 1 ulp for
 C<exp>, 3 ulp for C<log> and C<atan2>, and 2 ulp for C<sin> and C<cos> for
-arguments up to about 1.3e4 (single precision) or 2e8 (double precision);
-beyond that they lose precision, identically on both engines. The error of
+every finite argument (measured: at most 1.3 ulp). Up to about 1.3e4 (single
+precision) or 2e8 (double precision) the argument is reduced with C<pi/2> in
+parts of a few bits; larger ones, up to the largest finite number, with the
+bits of C<2/pi> (Payne and Hanek, exact partial products and an error-free
+sum), so C<sin> and C<cos> stay within [-1, 1] and accurate everywhere. The
+error of
 C<pow> grows with the magnitude of C<y * log(x)>: about 3 ulp for moderate
 results, but up to about 6 ulp (single) and 26 ulp (double) for results close
 to overflow. Special values follow C99 Annex F (for example C<pow(-0, 3)> is

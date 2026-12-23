@@ -3,6 +3,10 @@ use Test2::V0;
 use lib 't/lib';
 use PerCUDATest;
 use PerCUDA;
+use PerCUDA::Math ();
+use POSIX         ();
+use Math::BigFloat;
+use Math::BigInt;
 
 my $KERNEL = <<'K';
 my $x = thread_index();
@@ -152,25 +156,157 @@ subtest 'accuracy of the exact mode functions' => sub {
     }
 };
 
+# A reference for sin and cos of any finite double: x mod 2 pi with 1500 bits
+# of pi in integers, then the series in Math::BigFloat.
+my sub reference ($x) {
+    state $scale = 1500;
+    state $two   = Math::BigInt->new(2);
+    state $pi    = Math::BigFloat->bpi(480)->bmul($two->copy->bpow($scale))->bfloor->as_int;
+    my ($m, $e) = POSIX::frexp(abs $x);
+    my $mi  = Math::BigInt->new(sprintf '%.0f', POSIX::ldexp($m, 53));
+    my $sh  = $e - 53 + $scale;
+    my $big = $sh >= 0 ? $mi->bmul($two->copy->bpow($sh)) : $mi->brsft(-$sh);
+    my $r   = Math::BigFloat->new($big->bmod($pi->copy->bmul(2)))->bdiv($two->copy->bpow($scale), 60);
+    my ($s, $c) = ($r->copy->bsin(50), $r->copy->bcos(50));
+    $s->bneg if $x < 0;
+    return ($s, $c);
+}
+
+# the error of a result in ulps of the exact value (of the type's precision)
+my sub error_ulps ($got, $exact, $type) {
+    my ($m, $e) = POSIX::frexp($exact->numify);
+    my $ulp = Math::BigFloat->new(2)->bpow($e - ($type eq 'f' ? 24 : 53));
+    return abs(Math::BigFloat->new(sprintf '%.40g', $got)->bsub($exact)->bdiv($ulp, 10)->numify);
+}
+
 subtest 'sin and cos of huge arguments stay within [-1, 1]' => sub {
     require PerCUDA::Math;
-    my $inf = 9**9**9;
+    srand 42;
+    my %args = (
+        f => [ (map { 2**$_ } 0 .. 127),  3.4028234663852886e38,  1e15, 1e30,  3e38, -1e30,  -3.4028234663852886e38 ],
+        d => [ (map { 2**$_ } 0 .. 1023), 1.7976931348623157e308, 1e30, 1e300, 1e22, -1e300, -1.7976931348623157e308 ],
+    );
     for my $type (qw(f d)) {
-        my $sin = \&{"PerCUDA::Math::sin_$type"};
-        my $cos = \&{"PerCUDA::Math::cos_$type"};
+        my $top = $type eq 'f' ? 128 : 1024;
+        push @{ $args{$type} },
+            map { (rand() < 0.5 ? -1 : 1) * POSIX::ldexp(0.5 + rand(0.5), 1 + int rand($top - 1)) } 1 .. 500;
+        @{ $args{$type} } = map { $type eq 'f' ? unpack('f', pack 'f', $_) : $_ } @{ $args{$type} };
+        my ($sin, $cos) = map { PerCUDA::Math->can("${_}_$type") } qw(sin cos);
         my @bad;
-        for my $v (1e5, 1e8, 2**31, 2**40 + 1, 1e15, 1e30, 2**100, 3e38, -1e30) {
+        for my $v (@{ $args{$type} }) {
             for my $f ($sin, $cos) {
                 my $r = $f->($v);
                 push @bad, "$v: $r" unless $r == $r && abs($r) <= 1;
             }
         }
+        is scalar(@bad), 0, "$type: |sin|, |cos| <= 1 for every finite argument (" . @{ $args{$type} } . ' tried)'
+            or diag join "\n", @bad[ 0 .. 3 ];
+    }
+};
 
-        # Beyond the documented range only precision may be lost; today the
-        # reduction overflows (single from 2**31, double from 2**40).
-        todo 'sin and cos of finite huge arguments leave [-1, 1] in exact mode' => sub {
-            is scalar(@bad), 0, "$type: |sin|, |cos| <= 1 for every finite argument" or diag join "\n", @bad[ 0 .. 3 ];
-        };
+subtest 'sin and cos of huge arguments are accurate' => sub {
+    require PerCUDA::Math;
+    srand 7;
+    my %args = (
+        f => [ 12801, 3e4, 2**31, 1e15, 1e30, 3.4028234663852886e38, -3.4028234663852886e38, 2**100, 1e22 ],
+        d => [
+            2e8 + 1,                1e9, 2**40 + 1, 1e15, 1e22, 1e30,
+            1.7976931348623157e308, -1.7976931348623157e308,
+            1e300,                  2**100, 2**500, 2**1023,
+
+            # the classic worst case of the reduction: x 2 / pi is
+            # 0.xxx followed by 61 zero bits
+            0x1.6ac5b262ca1ffp+849,
+        ],
+    );
+    for my $type (qw(f d)) {
+        my $top = $type eq 'f' ? 128 : 1024;
+
+        # every exponent range, so that every bit of the table is used
+        my $step = $type eq 'f' ? 5 : 17;
+        push @{ $args{$type} }, map { POSIX::ldexp(0.5 + rand(0.5), $_) * (rand() < 0.5 ? -1 : 1) }
+            map { 14 + $_ * $step } 0 .. int(($top - 14) / $step);
+        my %worst;
+        for my $v (map { $type eq 'f' ? unpack('f', pack 'f', $_) : $_ } @{ $args{$type} }) {
+            my ($s, $c) = reference($v);
+            for my $pair ([ sin => $s ], [ cos => $c ]) {
+                my ($name, $exact) = @$pair;
+                my $got = PerCUDA::Math->can("${name}_$type")->($v);
+                my $u   = error_ulps($got, $exact, $type);
+                $worst{$name} = $u if $u > ($worst{$name} // 0);
+                cmp_ok $u, '<=', 1.5, "$type $name($v) within 1.5 ulp" if $u > 1.5;
+            }
+        }
+        cmp_ok $worst{$_}, '<=', 1.5, sprintf '%s %s of huge arguments within 1.5 ulp (worst %.2f)', $type, $_,
+            $worst{$_}
+            for qw(sin cos);
+    }
+    is PerCUDA::Math::sin_d(0x1.6ac5b262ca1ffp+849), 1, 'sin of the worst case is 1 to the last bit';
+    my ($hs, $hc) = reference(0x1.6ac5b262ca1ffp+849);
+    cmp_ok error_ulps(PerCUDA::Math::cos_d(0x1.6ac5b262ca1ffp+849), $hc, 'd'), '<', 1,
+        'cos of the worst case keeps all its (tiny) significant bits';
+};
+
+subtest '2/pi table' => sub {
+    my $pi   = Math::BigFloat->bpi(480);
+    my $want = (Math::BigFloat->new(2)->bdiv($pi, 480)->bmul(Math::BigInt->new(2)->bpow(1240)))->bfloor->as_int->as_hex;
+    $want =~ s/\A0x//;
+    is $PerCUDA::Math::TWO_OVER_PI, $want, 'the 1240 bits of 2/pi';
+};
+
+subtest 'sin and cos within the old range are unchanged' => sub {
+
+    # computed by the code before the reduction of huge arguments was added
+    my @old = (
+        [ 'd', 0.10000000000000001,  0.099833416646828155,    0.99500416527802571 ],
+        [ 'd',  0.5,                 0.47942553860420301,     0.87758256189037276 ],
+        [ 'd', 0.78539816339744828,  0.70710678118654746,     0.70710678118654757 ],
+        [ 'd',  1,                   0.8414709848078965,      0.54030230586813977 ],
+        [ 'd',  1.5707963267948966,  1,                       6.123233995736766e-17 ],
+        [ 'd',  2.5,                 0.59847214410395644,    -0.8011436155469337 ],
+        [ 'd',  3.1415926535897931,  1.2246467991473532e-16, -1 ],
+        [ 'd',  4.7000000000000002, -0.99992325756410083,    -0.01238866346289056 ],
+        [ 'd',  6.2831853071795862, -2.4492935982947064e-16,  1 ],
+        [ 'd',  10.5,               -0.87969575997167004,    -0.47553692799599256 ],
+        [ 'd',  100.25,             -0.27728285645485135,     0.96078833127606122 ],
+        [ 'd',  355,                -3.0144353359488451e-05, -0.99999999954565899 ],
+        [ 'd',  1234.5678,           0.078033449200020269,   -0.99695074141401185 ],
+        [ 'd',  31415.926534999999, -8.97933690806224e-07,    0.99999999999959688 ],
+        [ 'd', -2.75,               -0.38166099205233167,    -0.92430237863246356 ],
+        [ 'd', -77.700000000000003, -0.74452052101982491,    -0.667599575928841 ],
+        [ 'd',  65536.5,             0.26127855972203412,    -0.96526344291575628 ],
+        [ 'd',  1000000.25,         -0.10735686657997945,     0.99422055058127246 ],
+        [ 'd',  12345678.9,         -0.89730681248125987,     0.44140739037166243 ],
+        [ 'd', -98765432.099999994,  0.98800276822792588,    -0.15443616795930754 ],
+        [ 'd',  199000000,          -0.89182423278222178,    -0.45238207062438002 ],
+        [ 'd',  199999900,          -0.95650106525010647,    -0.29172883329457094 ],
+        [ 'd',  200000000,          -0.67708746222703275,    -0.73590255366791357 ],
+        [ 'd', -200000000,           0.67708746222703275,    -0.73590255366791357 ],
+        [ 'f', 0.10000000149011612,  0.099833421409130096,    0.99500417709350586 ],
+        [ 'f',  0.5,                 0.47942554950714111,     0.87758255004882812 ],
+        [ 'f', 0.78539818525314331,  0.7071068286895752,      0.70710676908493042 ],
+        [ 'f',  1,                   0.84147095680236816,     0.54030227661132812 ],
+        [ 'f',  1.5707963705062866,  1,                      -4.3711388286737929e-08 ],
+        [ 'f',  2.5,                 0.59847217798233032,    -0.8011435866355896 ],
+        [ 'f',  3.1415927410125732, -8.7422776573475858e-08, -1 ],
+        [ 'f',  4.6999998092651367, -0.9999232292175293,     -0.012388854287564754 ],
+        [ 'f',  6.2831854820251465,  1.7484555314695172e-07,  1 ],
+        [ 'f',  10.5,               -0.87969577312469482,    -0.47553694248199463 ],
+        [ 'f',  100.25,             -0.27728286385536194,     0.9607883095741272 ],
+        [ 'f',  355,                -3.0144354241201654e-05, -1 ],
+        [ 'f',  1234.5677490234375,  0.078084267675876617,   -0.99694675207138062 ],
+        [ 'f',  8192.5,             -0.69874423742294312,     0.71537160873413086 ],
+        [ 'f', -2.75,               -0.38166099786758423,    -0.92430239915847778 ],
+        [ 'f', -77.699996948242188, -0.7445225715637207,     -0.66759729385375977 ],
+        [ 'f',  12000.25,           -0.59232115745544434,     0.80570197105407715 ],
+        [ 'f', -12345.5,             0.81869149208068848,     0.57423365116119385 ],
+        [ 'f',  12799.5,             0.6064031720161438,      0.79515731334686279 ],
+        [ 'f',  12800,               0.91338753700256348,     0.40709111094474792 ],
+    );
+    for my $row (@old) {
+        my ($type, $x, $sin, $cos) = @$row;
+        is PerCUDA::Math->can("sin_$type")->($x), $sin, "sin_$type($x)";
+        is PerCUDA::Math->can("cos_$type")->($x), $cos, "cos_$type($x)";
     }
 };
 
