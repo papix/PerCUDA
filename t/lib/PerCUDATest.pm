@@ -1,10 +1,12 @@
 package PerCUDATest;
 use v5.40;
+use Config;
 use Exporter 'import';
 use File::Temp ();
 use Math::BigInt;
-use POSIX      ();
-use Test2::API qw(test2_add_callback_exit);
+use POSIX        ();
+use Scalar::Util qw(blessed);
+use Test2::API   qw(test2_add_callback_exit);
 use PerCUDA::Engine::GPU;
 
 our @EXPORT      = qw(gpu_available both_engines ndarray_engines test_seed);
@@ -21,32 +23,56 @@ delete $ENV{PERCUDA_ENGINE};
 
 # Whether a GPU can be used. The tests skip only when there is none to use:
 # no CUDA::DriverAPI, no libcuda, or no device (CUDA_ERROR_NO_DEVICE,
-# CUDA_ERROR_NOT_INITIALIZED). Any other reason (out of memory, a driver
-# error, a CUDA::DriverAPI that is too old) means the GPU tests did not run
-# although they could have, so it dies instead of skipping silently.
+# CUDA_ERROR_NOT_INITIALIZED, or a device count of 0). Any other reason (out
+# of memory, a driver error, a CUDA::DriverAPI that is too old) means the GPU
+# tests did not run although they could have, so it dies instead of skipping
+# silently. The decision is made on the error object (->name), as the
+# CUDA::DriverAPI errors are objects; only a missing or unusable libcuda,
+# which CUDA::DriverAPI reports as a plain message, is matched by text.
 sub gpu_available () {
     state $ok = PerCUDA::Engine::GPU->context_available ? 1 : _no_gpu_or_die();
     return $ok;
 }
 
 sub _no_gpu_or_die () {
+    return 0 unless _gpu_usable('CUDA::DriverAPI');
+
+    # the driver works here but PerCUDA could not use it
     my $why = do {
         local $@;
         eval { PerCUDA::Engine::GPU->context; 1 };
         "$@";
     };
-    $why =~ s/\A.*?: no usable GPU \(device 0\): //s;
-    return 0
-        if $why =~
-        m{\ACan't locate CUDA/DriverAPI\.pm|CUDA driver not (?:found|usable)|CUDA_ERROR_NO_DEVICE|CUDA_ERROR_NOT_INITIALIZED};
-
-    # a driver that works and reports no device is also no GPU
-    my $count = do {
-        local $@;
-        eval { CUDA::DriverAPI->device_count } // -1;
-    };
-    return 0 if $count == 0;
     die "GPU tests cannot run, and it is not for lack of a GPU: $why\n";
+}
+
+# Whether $driver (the class CUDA::DriverAPI) has a device to use: true when
+# it does, false when there is no GPU, a die for any other failure.
+sub _gpu_usable ($driver) {
+    (my $file = "$driver.pm") =~ s{::}{/}g;
+    my $failed = sub ($err) {
+        return 1 if blessed $err && $err->can('name') && $err->name =~ /\ACUDA_ERROR_(?:NO_DEVICE|NOT_INITIALIZED)\z/;
+        return 1 if !ref $err && $err =~ /\ACan't locate \Q$file\E |\ACUDA driver not (?:found|usable)/;
+        die "GPU tests cannot run, and it is not for lack of a GPU: $err\n";
+    };
+    local $@;
+    unless (eval { require $file; 1 }) {
+        $failed->($@);
+        return 0;
+    }
+    die "GPU tests cannot run: this $driver is older than its object API\n"
+        unless $driver->can('device') && $driver->can('device_count');
+    my $count = eval { $driver->device_count };
+    unless (defined $count) {
+        $failed->($@);
+        return 0;
+    }
+    return 0 if $count == 0;
+    unless (eval { $driver->device(0); 1 }) {
+        $failed->($@);
+        return 0;
+    }
+    return 1;
 }
 
 # Engines to test: perl always, gpu when available.
@@ -143,11 +169,16 @@ sub ref_model ($mode) {
 }
 
 # A value as text, for comparing results exactly (nan equals nan; -0 is 0).
+# '%d' needs 64-bit IVs; with 32-bit IVs it would clamp, and '%.0f' is exact
+# for any integral double.
+my $IV_FORMAT = $Config{ivsize} >= 8 ? '%d' : '%.0f';
+
 sub ref_canon ($x) {
-    return 'nan'  if $x != $x;
-    return 'inf'  if $x == 9**9**9;
-    return '-inf' if $x == -9**9**9;
-    return abs($x) < 2**63 && $x == int $x ? sprintf('%d', $x) : sprintf('%.17g', $x);
+    return 'nan'                   if $x != $x;
+    return 'inf'                   if $x == 9**9**9;
+    return '-inf'                  if $x == -9**9**9;
+    return sprintf($IV_FORMAT, $x) if abs($x) < 2**63 && $x == int $x;
+    return sprintf('%.17g', $x);
 }
 
 1;
