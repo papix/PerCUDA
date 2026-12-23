@@ -44,7 +44,7 @@ sub generate ($self) {
     for my $arg (grep { $_->{kind} eq 'scalar' } @{ $an->args }) {
         my $value = "\$p_$arg->{name}";
         $value = $arg->{type} eq 'i' ? "(PerCUDA::Data::int32($value))[0]" : "(0 + $value)";
-        $value = $self->_round('f', $value) if $arg->{type} eq 'f';
+        $value = "PerCUDA::Data::float32($value)" if $arg->{type} eq 'f' && $self->{exact};
         $out .= "    my \$v_$arg->{name} = $value;\n";
     }
 
@@ -340,8 +340,11 @@ sub _expr ($self, $e) {
             my $v = $e->{e}{value};
             return sprintf '(%d)', $v == -2147483648 ? $v : -$v;
         }
-        return $self->_round($an->type_of($e) eq 'i' ? 'i' : 'd', "(-$inner)") if $e->{op} eq '-';
-        return '(' . $self->_bool($e->{e}) . ' ? 0 : 1)'                       if $e->{op} eq '!';
+        if ($e->{op} eq '-') {
+            return $self->_round('i', "(-$inner)") if $an->type_of($e) eq 'i';
+            return $self->_signed_zero('zneg', is_pure($e), sub ($x) { "(-$x)" }, $inner);
+        }
+        return '(' . $self->_bool($e->{e}) . ' ? 0 : 1)' if $e->{op} eq '!';
         return 'PerCUDA::Runtime::bnot(' . $self->_cast('i', $e->{e}) . ')';
     }
     if ($t eq 'pre' || $t eq 'post') {
@@ -412,10 +415,17 @@ sub _expr ($self, $e) {
         my $type = $an->type_of($e);
         return '(' . $self->_bool($e) . ' ? 1 : 0)' if $CMP{$op};
         if ($op eq '||' || $op eq '&&') {
-            return '(' . $self->_bool($e) . ' ? 1 : 0)' unless is_pure($e);
 
             # the deciding operand, converted to the type of the expression as on the GPU
-            my ($lc, $lt, $rt) = ($self->_expr($e->{l}), $self->_cast($type, $e->{l}), $self->_cast($type, $e->{r}));
+            my ($lt, $rt) = ($self->_cast($type, $e->{l}), $self->_cast($type, $e->{r}));
+
+            # An impure left operand is evaluated once, whatever it changes;
+            # perl's own || and && give the deciding operand (a bare
+            # $percuda_v in a ?: would warn in void context).
+            if (!is_pure($e->{l})) {
+                return "do { my \$percuda_v = $lt; \$percuda_v $op $rt }";
+            }
+            my $lc = $self->_expr($e->{l});
             return $op eq '||' ? "($lc ? $lt : $rt)" : "($lc ? $rt : $lt)";
         }
         if ($BITOP{$op}) {
@@ -435,7 +445,10 @@ sub _expr ($self, $e) {
             }
             my ($l, $r) = ($self->_cast($type, $e->{l}), $self->_cast($type, $e->{r}));
             return "PerCUDA::Math::pow_$type($l, $r)" if $self->{portable};
-            return $self->_round($type, "($l ** $r)", 1);    # perl gives integral powers as exact integers
+
+            # perl gives integral powers as exact integers
+            my $power = sub ($l, $r) { $self->_round($type, "($l ** $r)", 1) };
+            return $self->_signed_zero('zpow', is_pure($e), $power, $l, $r);
         }
 
         # division and modulus by zero give inf/nan and 0 as on the GPU, instead of dying
@@ -454,13 +467,19 @@ sub _expr ($self, $e) {
         return $self->_round('i', $self->_int_sum($e)) if $type eq 'i' && ($op eq '+' || $op eq '-');
         my ($l, $r) = ($self->_cast($type, $e->{l}), $self->_cast($type, $e->{r}));
         if ($op eq '/') {
-            my $code =
-                is_pure($e->{r})
-                ? "($r != 0 ? $l / $r : PerCUDA::Runtime::div0($l, $r))"
-                : "PerCUDA::Runtime::div($l, $r)";
-            return $self->_round($type, $code);
+            my $divide = sub ($l, $r) {
+                return $self->_round($type,
+                    is_pure($e->{r})
+                    ? "($r != 0 ? $l / $r : PerCUDA::Runtime::div0($l, $r))"
+                    : "PerCUDA::Runtime::div($l, $r)");
+            };
+            return $divide->($l, $r) if $type eq 'i';
+            return $self->_signed_zero('zdiv', is_pure($e), $divide, $l, $r);
         }
-        return $self->_round($type, "($l $op $r)", $op eq '+' || $op eq '-' || $op eq '*');
+        my $arith = $op eq '+' || $op eq '-' || $op eq '*';
+        my $apply = sub ($l, $r) { $self->_round($type, "($l $op $r)", $arith) };
+        return $apply->($l, $r) if $type eq 'i';
+        return $self->_signed_zero($op eq '+' ? 'zadd' : $op eq '-' ? 'zsub' : 'zmul', is_pure($e), $apply, $l, $r);
     }
     error("unsupported expression '$t'");
 }
@@ -487,6 +506,34 @@ sub _grid_size ($self, $e) {
         && $e->{sym}{index}
         && $e->{sym}{cname} =~ /\Apercuda_size_/
         && !$self->{moved}{ $e->{sym}{cname} };
+}
+
+# Keeps the sign of a zero result of a float operation. Perl computes
+# integral values as integers, which turns -0.0 into 0 (1.0 / (-0.0 * 1.0) is
+# inf, the GPU gives -inf), so a zero result (false; inf and nan are true) is
+# replaced by what PerCUDA::Runtime::$fix gives from the operands. Results
+# that are not zero cost one test. $build makes the operation from operand
+# code. The operands appear a second time (evaluated again only when the
+# result is zero), so only short operands are repeated (nested operations
+# would double the code at every level); a longer operand, and every operand
+# if the expression has side effects ($pure false), is evaluated once, into a
+# variable. Mode 'fast' does not promise the GPU's results.
+sub _signed_zero ($self, $fix, $pure, $build, @operand) {
+    return $build->(@operand) unless $self->{exact};
+    my $id = $self->{an}->new_id;
+    my (@name, @bind);
+    for my $i (0 .. $#operand) {
+        if ($pure && length $operand[$i] <= 120) {
+            push @name, $operand[$i];
+        }
+        else {
+            push @name, "\$percuda_z${id}_$i";
+            push @bind, [ $name[-1], $operand[$i] ];
+        }
+    }
+    my $code = '(' . $build->(@name) . " || PerCUDA::Runtime::$fix(" . join(', ', @name) . '))';
+    return $code unless @bind;
+    return 'do { my (' . join(', ', map { $_->[0] } @bind) . ') = (' . join(', ', map { $_->[1] } @bind) . "); $code }";
 }
 
 # Makes the result of an operation of $type what the GPU computes. In compat

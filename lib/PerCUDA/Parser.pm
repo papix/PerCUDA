@@ -21,6 +21,7 @@ our @CARP_NOT = qw(PerCUDA PerCUDA::Kernel PerCUDA::Context);
 
 my @PUNCT = sort { length $b <=> length $a } split ' ', q{
     **= ||= &&= <<= >>= <=>
+    =~ !~
     ** ++ -- -> += -= *= /= %= &= |= ^= == != <= >= && || << >> ..
     + - * / % = < > ! ~ & | ^ ( ) [ ] { } ; , ? :
 };
@@ -186,6 +187,9 @@ sub _statement ($self) {
 
     # statement modifiers: STMT if EXPR; / STMT unless EXPR;
     if (my $mod = $self->_accept(kw => 'if') // $self->_accept(kw => 'unless')) {
+        Carp::croak("PerCUDA: my with a statement modifier is not supported at kernel line $mod->{line}"
+                . " (perl leaves the behavior of 'my \$x if ...' undefined); declare the variable first")
+            if $stmt->{t} eq 'my' || $stmt->{t} eq 'index';
         my $cond = $self->_expr;
         $cond = { t => 'un', op    => '!', e => $cond } if $mod->{value} eq 'unless';
         $stmt = { t => 'if', conds => [ [ $cond, { t => 'block', body => [$stmt] } ] ], else => undef };
@@ -322,6 +326,8 @@ my %ASSIGN_OP = map { $_ => 1 } qw(= += -= *= /= %= **= &= |= ^= <<= >>= &&= ||=
 sub _assign_expr ($self) {
     my $l   = $self->_ternary;
     my $tok = $self->_peek;
+    $self->_error("regular expression matching ($tok->{value}) is not supported")
+        if $tok->{type} eq 'op' && ($tok->{value} eq '=~' || $tok->{value} eq '!~');
     if ($tok->{type} eq 'op' && $ASSIGN_OP{ $tok->{value} }) {
         $self->_error('assignment to ?: is not supported; use if/else') if $l->{t} eq 'cond';
         $self->_error('left side of assignment must be a variable or array element')
@@ -397,6 +403,9 @@ sub _additive       ($self) { return $self->_binary_level('_multiplicative', '+'
 sub _multiplicative ($self) { return $self->_binary_level('_unary',          '*',  '/', '%') }
 
 sub _unary ($self) {
+
+    # where a term is expected, !~ is ! of ~ (as in perl), not a match
+    return { t => 'un', op => '!', e => { t => 'un', op => '~', e => $self->_unary } } if $self->_accept(op => '!~');
     for my $op (qw(! ~ - +)) {
         if ($self->_accept(op => $op)) {
             my $e = $self->_unary;
@@ -450,7 +459,9 @@ sub _postfix ($self) {
             push @idx, $self->_expr;
             $self->_expect(op => ']');
         }
-        $self->_error('arrays deeper than 3 dimensions are not supported') if @idx > 3;
+        Carp::croak(
+            "PerCUDA: arrays deeper than 3 dimensions are not supported (\$$tok->{value}) at kernel line $tok->{line}")
+            if @idx > 3;
         return @idx
             ? { t => 'elem', name => $tok->{value}, idx => \@idx, line => $tok->{line} }
             : { t => 'var', name => $tok->{value}, line => $tok->{line} };

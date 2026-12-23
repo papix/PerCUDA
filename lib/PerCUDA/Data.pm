@@ -3,8 +3,10 @@ use v5.40;
 use Carp ();
 use Exporter 'import';
 use Scalar::Util qw(blessed);
+use List::Util   ();
+use B            ();
 
-our @EXPORT_OK = qw(shape zeros copy_array convert_array int32 is_ndarray ndarray_has_type
+our @EXPORT_OK = qw(float32 driver_ndarray shape zeros copy_array convert_array int32 is_ndarray ndarray_has_type
     type_code type_name removed_option check_ndarray store_ndarray int_ndarray pdl_type);
 
 # Errors point at the caller of the public method, not at the helpers.
@@ -111,8 +113,8 @@ sub _convert ($node, $level, $rank, $type, $size, $path) {
             die "Element $path\[$k] is a reference, not a number\n";
         }
         no warnings qw(uninitialized numeric);
-        return [ unpack 'f*', pack 'f*', @$node ] if $type eq 'f';
-        return [ int32(@$node) ]                  if $type eq 'i';
+        return _floats($node)    if $type eq 'f';
+        return [ int32(@$node) ] if $type eq 'i';
         return [ unpack 'd*', pack 'd*', @$node ];
     }
     my @rows;
@@ -126,12 +128,82 @@ sub _convert ($node, $level, $rank, $type, $size, $path) {
     return \@rows;
 }
 
+# The elements of a row rounded to single precision as CUDA::DriverAPI stores
+# them. pack 'f' goes through a double, which rounds an integer beyond 2**53
+# twice (and may end on the wrong float); the driver converts integers
+# directly, so those are rounded here in one step. Only the elements of
+# magnitude 2**24 or more can differ, so the common row costs one extra pass
+# of List::Util::max and min over the floats.
+sub _floats ($row) {
+    no warnings qw(uninitialized numeric);
+    my @f = unpack 'f*', pack 'f*', @$row;
+    my ($max, $min) = (List::Util::max(@f), List::Util::min(@f));
+    return \@f unless !($max < 16777216 && $min > -16777216);    # also when a nan hides the others
+    for my $k (0 .. $#f) {
+        next unless !($f[$k] < 16777216 && $f[$k] > -16777216) && $f[$k] == $f[$k];
+        $f[$k] = _direct_float($row->[$k]) // next;
+    }
+    return \@f;
+}
+
+# One value as float32 does for a scalar kernel argument: the same rounding,
+# for a single value.
+sub float32 ($value) {
+    no warnings qw(uninitialized numeric);
+    my $f = unpack 'f', pack 'f', $value;
+    return $f if $f < 16777216 && $f > -16777216 || $f != $f;
+    return _direct_float($value) // $f;
+}
+
+# The float nearest to an integer held as an integer (an IV or UV that is not
+# also a double, or a string of digits, as sv_to_float of CUDA::DriverAPI
+# decides), rounded to nearest even in one step; undef for any other value.
+sub _direct_float ($value) {
+    return if ref $value;
+    my $flags = B::svref_2object(\$value)->FLAGS;
+    my ($negative, $magnitude);
+    if ($flags & B::SVf_POK) {
+        return
+            unless $value =~ /\A\s*([+-]?)0*([0-9]+)\s*\z/
+            && (length $2 < 20 || length $2 == 20 && $2 le '18446744073709551615');
+        ($negative, $magnitude) = ($1 eq '-', $2 + 0);
+    }
+    elsif ($flags & B::SVf_IOK && !($flags & B::SVf_NOK)) {
+        $negative  = !($flags & B::SVf_IVisUV) && $value < 0;
+        $magnitude = $negative ? ~$value + 1 : $value;
+    }
+    else {
+        return;
+    }
+    my $bits = length sprintf '%b', $magnitude;
+    if ($bits > 24) {
+        my $shift = $bits - 24;
+        my $kept  = $magnitude >> $shift;
+        my $rest  = $magnitude & ((1 << $shift) - 1);
+        my $half  = 1 << ($shift - 1);
+        $kept++ if $rest > $half || $rest == $half && $kept & 1;
+        $magnitude = $kept * 2**$shift;    # at most 24 significant bits: exact
+    }
+    my $f = unpack 'f', pack 'f', $magnitude;
+    return $negative ? -$f : $f;
+}
+
 # PDL bad values are not supported: the GPU would take the raw bad value and
 # the perl engine a 0, so an ndarray that holds any is refused.
 sub check_ndarray ($ndarray, $what) {
     Carp::croak("PerCUDA: $what holds PDL bad values, which are not supported (replace them first)")
         if $ndarray->badflag && $ndarray->nbad;
     return;
+}
+
+# The ndarray as CUDA::DriverAPI can copy it: the types it has no element type
+# for (long double, half) are converted to double first, which is also what
+# the perl engine sees (unpdl gives doubles), and a copy then goes through the
+# usual conversion to the type of the array. The caller's ndarray is not
+# changed. Other ndarrays are returned as they are.
+sub driver_ndarray ($ndarray) {
+    return $ndarray unless "@{[ $ndarray->type ]}" =~ /\A(?:ldouble|half)\z/;
+    return $ndarray->convert(PDL::Type->new('double'));
 }
 
 # A copy of a floating point ndarray as a long one, with the values the

@@ -88,6 +88,29 @@ sub rethrow ($error, $what = undef) {
     Carp::croak($message);
 }
 
+# An array that every thread stores into at its own thread index must have at
+# least as many elements as the grid along the indices that are thread
+# indices: a smaller one is written out of bounds (a ragged result on the perl
+# engine; rows overlapping or memory past the array on the GPU). Empty arrays
+# are sized to the grid, and arrays the kernel indexes in another way (lookup
+# tables, stores under a condition) are not checked.
+sub _check_extent ($self, $grid, $arrays) {
+    for my $i (sort { $a <=> $b } keys %$arrays) {
+        my ($arg, $dims) = ($self->{args}[$i], $arrays->{$i}{dims});
+        next if $arrays->{$i}{empty};
+        for my $pair (@{ $arg->{thread_axes} // [] }) {
+            my ($k, $axis) = @$pair;
+            next if $dims->[$k] >= $grid->[$axis];
+            Carp::croak("PerCUDA: array '$arg->{name}' has $dims->[$k] elements along dimension $k "
+                    . "(counting from 0) but the kernel stores to it at every thread index of an axis of "
+                    . "$grid->[$axis]; make it at least as large as the grid ("
+                    . join(' x ', @$grid)
+                    . ') or pass an empty array to be sized to it');
+        }
+    }
+    return;
+}
+
 sub is_device_array ($value) { return blessed $value && $value->isa('PerCUDA::Array') }
 
 # Arguments of PerCUDA->array: a nested array or ndarray, or dims for zeros.
@@ -224,7 +247,9 @@ sub layout ($self, $values) {
                 . join(' and ', map { "'$_->{name}'" } @$args)
                 . ', and the kernel writes it');
     }
-    return { grid => [ @{$size_dims}[ 0 .. $self->{dim} - 1 ] ], arrays => \%arrays };
+    my $grid = [ @{$size_dims}[ 0 .. $self->{dim} - 1 ] ];
+    $self->_check_extent($grid, \%arrays);
+    return { grid => $grid, arrays => \%arrays };
 }
 
 1;

@@ -741,7 +741,10 @@ in addition to those of the sub's package (C<use constant NAME => ...>),
 which a kernel sub sees as barewords; C<constant> takes precedence. Each
 C<NAME> (or C<$NAME>) in the kernel is replaced by the number: an integer in
 32-bit range becomes an int literal, anything else a float literal (of the
-C<precision>). A different value compiles a different kernel.
+C<precision>): a constant keeps the number it is in Perl, so 3000000000 is
+not wrapped as the same literal in the kernel would be. Give a 32-bit pattern
+such as a hash constant as the negative int it stands for (C<0x9e3779b9 -
+2**32>). A different value compiles a different kernel.
 
 =item C<engine>: C<gpu> or C<perl>. When omitted, C<$ENV{PERCUDA_ENGINE}>
 if set and not empty (as Taichi's C<TI_ARCH>; a value other than C<gpu> or
@@ -833,6 +836,14 @@ arguments are array references; an empty array reference takes the shape of
 the grid and is filled with zeros. Returns the arrays in C<returns>
 (the first one in scalar context). The caller's arrays in C<returns> are also updated
 in place.
+
+An array the kernel stores to at the thread index, unconditionally (as in
+C<< $o->[$i][$j] = ... >> at the top level of the kernel), must have at least
+as many elements as the grid along the dimensions indexed by thread index,
+or C<run> dies, naming the array (a smaller one would be written out of
+bounds). Larger arrays are fine, and so are empty ones, which take the shape
+of the grid. Arrays indexed in any other way (lookup tables, stores under a
+condition) are not checked: with C<check> they are reported when accessed.
 
 When calling C<run> repeatedly, passing the same output array every time is
 faster than a new C<[]>: the GPU engine fills it in place, reusing its rows
@@ -1017,7 +1028,12 @@ A kernel sub needs no types: each parameter without one gets a default.
 Arrays are C<float> (C<double> with C<< precision => 'double' >>), and so are
 scalars, except those used where CUDA needs an integer, which are C<int>: in
 an array index, as an operand of C<%> or a bit operation, as an argument of
-C<random()>, as the bound of a loop over an int, or as a C<size>. Single
+C<random()>, as the bound of a loop over an int, or as a C<size>. A scalar
+only compared with the thread index (C<return if $i E<gt>= $n>) stays a
+float, which is exact up to 2**24 in single precision: declare it C<int> for
+larger sizes. Parameters are
+told apart from variables of the kernel by scope, not by name: a C<my $s>
+that has the name of a parameter does not change the parameter's type. Single
 precision is the default because consumer GPUs run C<double> many times
 slower. C<< $runner->arguments >> lists the types in use. Give the others in
 C<< argument => [ name => type, ... ] >> (any order, any subset), or all of
@@ -1176,7 +1192,11 @@ what other threads see.
 
 =item * Operators: C<+ - * / % **>, C<++ -->,
 C<& | ^ ~ << E<gt>E<gt>>, C<&& || ! and or not>, C<< == != < > <= >= >>,
-C<?:> and assignment operators. An expression may not change a variable or
+C<?:> and assignment operators. As in Perl, C<&&> and C<||> (also C<and> and
+C<or>) give the deciding operand, not 0 or 1, whatever the operands change
+(C<7 || $k++> is 7); the left operand is evaluated once. The regex operators
+C<=~> and C<!~> are rejected, and so is C<my> with a statement modifier
+(C<my $x = 5 if $i E<gt> 2>, undefined in Perl). An expression may not change a variable or
 an array in one operand and use it in another (C<$x + $x++>, C<atan2($y++, $y)>),
 since the GPU evaluates operands in no defined order; C<&& || and or> and the
 condition of C<?:> come first, and an assignment may use its own target on
@@ -1193,7 +1213,12 @@ C<constant>, or from C<use constant> in the package of a kernel sub.
 C<atan2($y, $x)>, and POSIX's C<floor> and C<ceil>. As on the GPU, C<sqrt>
 of a negative number is nan and C<log> of 0 is -inf instead of an error.
 C<**> with an integer exponent is repeated multiplication (identical on both
-engines in every mode); with another exponent it is C<pow>.
+engines in every mode); with another exponent it is C<pow>. A power of two
+integer literals is evaluated by the compiler and read as the literal of its
+value: C<2 ** 31> is the int that the literal 2147483648 gives (a bit mask),
+and a value beyond 32 bits (C<2 ** 32>, C<10 ** 10>) is a float literal
+instead of an error. A power with a variable base wraps at 32 bits like any
+int arithmetic.
 
 =item * C<random($seed, $k1, $k2, $k3)> (1 to 4 integer arguments): a uniform
 random number in [0, 1), with 24 random bits in single and 53 in double
@@ -1253,7 +1278,13 @@ nan giving 0; an int compared with a float is converted to float first.
 =item * The arrays and scalars passed to C<run> are converted as the GPU
 stores them: C<int> values keep their low 32 bits (nan and -inf give 0, inf
 -1), C<float> values are rounded to single precision, and values that are not
-numbers (undef, strings) give 0.
+numbers (undef, strings) give 0. An integer beyond 2**53 (or a string of
+digits) is rounded to the nearest float in one step, as the GPU engine does,
+not through a double first.
+
+=item * The GPU engine indexes arrays with 32-bit integers, so an array (or device
+array) with more than 2147483647 elements is refused with an error; the perl
+engine has no such limit.
 
 =item * Empty arrays are filled with zeros, and only the arrays in C<returns> (by
 default, every array the kernel writes) are changed for the caller (other
@@ -1283,10 +1314,11 @@ reads 0 (or counts negative indices from the end) and grows the array on
 writes. Use C<check> while developing a kernel.
 
 =item * Perl keeps integral values as integers, so it loses the sign of a
-negative zero (C<0.0 * -1>), and dividing by it gives inf instead of -inf.
-A product with a zero factor (C<0 * -$x>) and C<**> with a negative base
-whose result is too small for a float can also give C<+0.0> where the GPU
-gives C<-0.0>.
+negative zero. In C<compat> and C<exact> mode the perl engine gives the sign
+of a zero result as the GPU does (C<-0.0 * 1.0>, C<-0.0 + -0.0>, C<-$x>,
+C<0.0 / -2.0>, C<**>, the sum of a reduction), at the cost of one test per
+float operation; with C<< mode => 'fast' >> it does not, and dividing by such
+a zero gives inf instead of -inf.
 
 =back
 

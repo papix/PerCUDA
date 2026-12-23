@@ -5,7 +5,7 @@ use Carp         ();
 use Scalar::Util qw(blessed refaddr);
 use PerCUDA::Array;
 use PerCUDA::CodeGen::CUDA;
-use PerCUDA::Data qw(int32 ndarray_has_type is_ndarray int_ndarray store_ndarray);
+use PerCUDA::Data qw(int32 ndarray_has_type is_ndarray int_ndarray store_ndarray driver_ndarray);
 use PerCUDA::Compiler;
 use PerCUDA::Reduce;
 
@@ -69,8 +69,11 @@ sub context_available ($class, $device = 0) {
             unless CUDA::DriverAPI->can('device');
         CUDA::DriverAPI->device($device);
     } // do {
-        my $err = $@;
-        $UNAVAILABLE{$device} = blessed $err && $err->can('message') ? $err->message : "$err" =~ s/\s+\z//r;
+        my $err     = $@;
+        my $message = blessed $err && $err->can('message') ? $err->message : "$err";
+        $message =~ s/ at \S+ line \d+\.?\s*\z//;    # as Engine::rethrow: not where perl died
+        $message =~ s/\s+\z//;
+        $UNAVAILABLE{$device} = $message;
         undef;
     };
 }
@@ -122,9 +125,11 @@ sub _buffer ($self, $i, $size) {
 # driver checks the shape of a nested array; its message is reported like the
 # perl engine's, naming $what. An ndarray is copied as is, so a floating point
 # one for an int is converted first, to the low 32 bits the driver (and the
-# perl engine) store for nested arrays, instead of its C cast.
+# perl engine) store for nested arrays, instead of its C cast; a type the
+# driver has no element type for (long double) is converted to double first.
 sub _upload ($self, $buffer, $data, $type, $rank, $what) {
-    $data = int_ndarray($data) if $type eq 'i' && is_ndarray($data) && $data->type =~ /\A(?:float|double)\z/;
+    $data = driver_ndarray($data) if is_ndarray($data);
+    $data = int_ndarray($data)    if $type eq 'i' && is_ndarray($data) && $data->type =~ /\A(?:float|double)\z/;
     PerCUDA::Engine::attempt($what, sub { $buffer->write_array($data, type => $TYPE{$type}, rank => $rank) });
     return;
 }
@@ -205,7 +210,21 @@ sub make_array ($self, $data, $dims, $rank, $type) {
     return PerCUDA::Engine::guard(sub { $self->_make_array($data, $dims, $rank, $type) });
 }
 
+# Kernels index an array with 32-bit ints (a flat index of
+# (i) * size + (j) would overflow), so no array may have more elements than
+# fit. The perl engine has no such limit.
+my $MAX_ELEMENTS = 2**31 - 1;
+
+sub _check_elements ($what, $dims) {
+    my $n = 1;
+    $n *= $_ for @$dims;
+    Carp::croak("PerCUDA: $what has $n elements, more than the $MAX_ELEMENTS the GPU engine can index (32-bit indices)")
+        if $n > $MAX_ELEMENTS;
+    return;
+}
+
 sub _make_array ($self, $data, $dims, $rank, $type) {
+    _check_elements('array', $dims);
     my $bytes = $SIZE{$type};
     $bytes *= $_ for @$dims;
     my $buffer = $self->{context}->buffer(size => $bytes || 1);
@@ -300,6 +319,7 @@ sub _run ($self, @values) {
         }
         $shared{$key} = $i if defined $key;
 
+        _check_elements("array '$arg->{name}'", $dims);
         my $bytes = $SIZE{ $arg->{type} };
         $bytes *= $_ for @$dims;
         $buf{$i} = $self->_buffer($i, $bytes || 1);

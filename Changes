@@ -21,8 +21,9 @@ v0.0.1 2026-12-06T14:09:11Z
       $ENV{PERCUDA_ENGINE}); how closely their results match depends on mode
       (below); the perl engine needs a perl with 64-bit integers, rounds
       double precision results as the GPU does, and gives each thread its
-      own copy of scalar arguments; the remaining differences (the sign of
-      zero, indices out of range without check) are listed in the POD
+      own copy of scalar arguments and the sign of zero results; the
+      remaining differences (indices out of range without check) are listed
+      in the POD
     - Kernel ints wrap around at 32 bits and float to int conversions
       saturate (nan as 0) identically on both engines, except that
       mode => 'fast' skips the saturating conversions (and the wrap) on the
@@ -86,3 +87,15 @@ v0.0.1 2026-12-06T14:09:11Z
       Poisson CG, Gray-Scott, N-body, Ising model, Black-Scholes, Monte Carlo
       option and pi, k-means); the research computations check their results
       against a known answer; benchmarks in author/
+    - An array that every thread stores to at its own thread index must
+      cover the grid (the same error on both engines, instead of ragged
+      results or out of bounds writes); integers beyond 2**53 convert to
+      float in one rounding on the perl engine, as on the GPU; POD inside a
+      :GPU sub is skipped; ndarrays of long double work on the GPU engine;
+      the no usable GPU error no longer names where perl died; the GPU
+      engine refuses arrays of 2**31 elements or more (32-bit indices)
+    - && and || give Perl's deciding operand also when an operand has a
+      side effect; powers of int literals beyond 32 bits (2 ** 32) are
+      float literals instead of wrapping; untyped parameters are typed by
+      symbol; =~, !~ (not !~$x) and my with a statement modifier are
+      rejected; every thread axis an array is stored at is checked

@@ -108,6 +108,22 @@ sub extract_sub ($text, $name, $line) {
     my $decl  = defined $name ? qr/\bsub\s+(?:\w*::)*\Q$name\E\b/ : qr/\bsub\b(?=\s*(?:[(:{]|\z))/;
     my @lines = split /^/, $text;
 
+    # POD blocks (=word ... =cut) are not code: blank them, keeping the line
+    # numbers. As in perl, a block starts only where a statement may start
+    # (after ; { } or at the top), so a continued line "=shift(...)" is code.
+    my ($in_pod, $last) = (0, ';');
+    for my $l (@lines) {
+        $in_pod = 1 if !$in_pod && $l =~ /\A=[A-Za-z]/ && $l !~ /\A=cut\b/ && $last =~ /[;{}]/;
+        my $is_cut = $in_pod && $l =~ /\A=cut\b/;
+        if ($in_pod) {
+            $l      = "\n";
+            $in_pod = 0 if $is_cut;
+            next;
+        }
+        my $code = $l =~ s{(?<![\$\@])#.*}{}r =~ s/\s+\z//r;
+        $last = substr($code, -1) if length $code;
+    }
+
     # Searched in the whole text without comments ($#array is not one),
     # because the declaration may span lines ("sub\nname"); each match is
     # attributed to the line of its "sub".

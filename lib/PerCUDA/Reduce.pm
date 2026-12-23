@@ -55,7 +55,7 @@ extern "C" __global__ void $name(const $vin *__restrict__ in, const int *__restr
     int stride = gridDim.x * $THREADS;
     $acc a = 0;
     int ai = -1;
-    for (int k = blockIdx.x * $THREADS + tid; k < n; k += stride) {
+    for (long long k = blockIdx.x * $THREADS + tid; k < n; k += stride) {    // 64 bits: k + stride may pass 2**31
         $acc v = ($acc)in[k];
         int vi = $idx;
         $combine
@@ -84,14 +84,22 @@ CUDA
     return $src;
 }
 
+# The zero of a sum whose terms add to zero: -0.0 only if both are -0.0, as
+# IEEE 754 rounds to nearest (perl adds integral values as integers and would
+# give +0.0).
+sub _zadd ($x, $y) {
+    return (unpack('Q', pack 'd', $x) >> 63)
+        && (unpack('Q', pack 'd', $y) >> 63) ? unpack('d', pack 'Q', 1 << 63) : 0.0;
+}
+
 # The same computation in Perl. $round rounds single precision results.
 # Returns (value, index); index is -1 for an empty array.
 sub replay ($values, $op, $type, $round) {
     my $f32 = $round && $type eq 'f';
     my $f64 = $round && $type eq 'd';    # integral doubles add as exact 64-bit integers in perl
     my $add =
-          $f32 ? sub ($x, $y) { unpack 'f', pack 'f', $x + $y }
-        : $f64 ? sub ($x, $y) { unpack 'd', pack 'd', $x + $y }
+          $f32 ? sub ($x, $y) { unpack('f', pack 'f', $x + $y) || _zadd($x, $y) }
+        : $f64 ? sub ($x, $y) { unpack('d', pack 'd', $x + $y) || _zadd($x, $y) }
         :        sub ($x, $y) { $x + $y };
     my $better =
           $op eq 'sum' ? undef
