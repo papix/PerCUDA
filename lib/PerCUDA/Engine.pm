@@ -4,7 +4,7 @@ use List::Util   ();
 use Carp         ();
 use Scalar::Util qw(blessed refaddr);
 use PerCUDA::Array;
-use PerCUDA::Data qw(shape is_ndarray type_name convert_array check_ndarray);
+use PerCUDA::Data qw(shape is_ndarray type_name convert_array check_ndarray check_value);
 
 our @CARP_NOT = qw(PerCUDA PerCUDA::Runtime PerCUDA::Data PerCUDA::Array);
 
@@ -236,6 +236,9 @@ sub layout ($self, $values) {
         }
         elsif ($arg->{kind} eq 'scalar') {
             Carp::croak("PerCUDA: argument '$arg->{name}' must be a number") if ref $value;
+
+            # the same check and message on both engines, before either runs
+            attempt("argument '$arg->{name}'", sub { check_value($arg->{type}, $value) });
         }
     }
 

@@ -103,21 +103,56 @@ SKIP: {
     like dies { life('gpu')->run($perl_array, []) }, qr/belongs to the perl engine, not gpu/, 'engines do not mix';
 }
 
-subtest 'int32 converts like (I32)SvIV' => sub {
-    no warnings qw(uninitialized numeric);
+subtest 'int input is truncated and range-checked, with the driver message' => sub {
     test_seed(11);    # the random values below
     my $inf = 9**9**9;
-    my sub reference ($v) { return unpack 'l', pack 'L', ($v != $v ? 0 : int $v) & 0xFFFFFFFF }
-    my @values = (
-        0, 1, -1, 3.7, -3.7, 2**31, 2**31 - 1, -2**31, -2**31 - 1, 2**32 + 5, -2**32 - 5, 2**53, 2**63, 2**64, -2**64,
-        1e20,  -1e20, 18446744073709551615, -9223372036854775808, 4294967295.9, -0.0,  1e-300,
-        undef, '',    '12abc',              'abc',                ' 7 ',        '1e3', '-17.9',
-        map { (rand() - 0.5) * 2**(rand() * 70) } 1 .. 1000
+    my $nan = $inf - $inf;
+    my $int = sub ($values) { PerCUDA::Data::convert_array($values, 1, 'i') };
+
+    # fractions are cut toward zero, undef is 0, the whole 32-bit range is fine
+    my @fine = (
+        0, 1, -1, 3.7, -3.7, 2**31 - 1,
+        -2**31, 2147483647.9, -2147483648.9, -0.0, -0.5, 1e-300, undef, ' 7 ', '1e3', '-17.9', '12', '2147483647',
+        map { (rand() - 0.5) * 2**32 } 1 .. 1000
     );
-    is [ PerCUDA::Data::int32(@values) ], [ map { reference($_) } @values ], 'finite values (the fast path)';
-    is [ PerCUDA::Data::int32(@values, $inf, -$inf, $inf / $inf) ],
-        [ map { reference($_) } @values, $inf, -$inf, $inf / $inf ],
-        'with inf and nan';
+    is $int->([@fine]), [ map { defined $_ ? int $_ : 0 } @fine ], 'values that fit (also the slow path)';
+    my @plain = map { int((rand() - 0.5) * 2**32) } 1 .. 1000;
+    is $int->([@plain]), [@plain], 'plain integers (the fast path)';
+
+    # the first element that does not fit, with the message of CUDA::DriverAPI's write_array
+    my @outside = (
+        2**31,
+        -2**31 - 1,
+        2**32 + 5,
+        -2**32 - 5,
+        2**53, 2**63, 2**64, -2**64, 1e20, -1e20, 18446744073709551615,
+        -9223372036854775808, 4294967295.9, -2147483649.5, '4294967296', '1e10', '-3e9'
+    );
+    my @problem = (
+        (map { [ $_, 'outside -2147483648..2147483647' ] } @outside),
+        (map { [ $_, 'not an integer' ] } $inf, -$inf,   $nan),
+        (map { [ $_, 'not a number' ] } 'abc',  '12abc', '', '0x10', '1_000'),
+    );
+    for my $case (@problem) {
+        my ($value, $why) = @$case;
+        is dies { $int->([ 1, $value, 2 ]) }, "Invalid i32 element [1]: $value ($why)\n", "[1, $value]: $why";
+    }
+    is dies { PerCUDA::Data::convert_array([ [ 1, 2 ], [ 3, 'x' ] ], 2, 'i') },
+        "Invalid i32 element [1][1]: x (not a number)\n", 'the path of a nested element';
+
+    # the driver's own verdict, where it is installed (its private check, with truncate)
+    SKIP: {
+        skip 'CUDA::DriverAPI with the strict rule is not installed', 1
+            unless eval { require CUDA::DriverAPI; CUDA::DriverAPI->can('_element_problem') };
+        my @values = grep { defined } @fine, map { $_->[0] } @problem;    # (undef is 0 in an array)
+        is [ map { PerCUDA::Data::element_problem('i', $_) } @values ],
+            [ map { CUDA::DriverAPI::_element_problem('i32', $_, 1) } @values ], 'the same verdicts as the driver';
+    }
+
+    # and as the caller of the public entry points sees it
+    like dies { PerCUDA::array([ 1, 3e9 ], type => 'int') },
+        qr/\APerCUDA: array data: Invalid i32 element \[1\]: 3000000000 \(outside -2147483648\.\.2147483647\) at \Q${\__FILE__}/,
+        'array() reports at the caller';
 };
 
 done_testing;

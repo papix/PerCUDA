@@ -189,9 +189,30 @@ subtest 'scalar arguments convert as array elements do' => sub {
             size     => [2],
             source   => 'my $x = thread_index(); $out->[$x] = $x ? $f : $n;',
         );
-        is scalar $r->run([],  1.5, 'abc'),    [  1,          0 ], "$engine: 1.5 and a string";
-        is scalar $r->run([],  3e9, undef),    [ -1294967296, 0 ], "$engine: 3e9 wraps, undef";
-        is scalar $r->run([], -2.5, '  7.5 '), [ -2,          7 ], "$engine: negative, padded number";
+        is scalar $r->run([], 1.5,             2.5),      [  1,          2 ], "$engine: fractions are cut toward zero";
+        is scalar $r->run([], 2147483647.9,    undef),    [  2147483647, 0 ], "$engine: the top of the range, undef";
+        is scalar $r->run([], -2.5,            '  7.5 '), [ -2,          7 ], "$engine: negative, padded number";
+        is scalar $r->run([], '-2147483648.9', '1e3'),    [ -2147483648, 1000 ], "$engine: the bottom, text";
+
+        # what the int does not take is an error, as the driver's (reported at the caller of run)
+        my $file = qr/ at \Q${\__FILE__}/;
+        for my $case (
+            [  3e9,        'outside -2147483648..2147483647' ],
+            [ -2147483649, 'outside -2147483648..2147483647' ],
+            [ 2**32 + 5,   'outside -2147483648..2147483647' ],
+            [ $INF,        'not an integer' ],
+            [ -$INF,       'not an integer' ],
+            [ $NAN,        'not an integer' ],
+            [ 'abc',       'not a number' ],
+            [ '12abc',     'not a number' ]
+            )
+        {
+            my ($value, $why) = @$case;
+            is [ dies { $r->run([], $value, 1) } =~ /\A(.*?)$file/s ],
+                ["PerCUDA: argument 'n': Invalid i32 value: $value ($why)"], "$engine: n = $value";
+        }
+        like dies { $r->run([], 1, 'abc') },
+            qr/\APerCUDA: argument 'f': Invalid f32 value: abc \(not a number\)$file/, "$engine: text for a float";
     }
 };
 

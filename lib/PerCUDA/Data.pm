@@ -2,11 +2,12 @@ package PerCUDA::Data;
 use v5.40;
 use Carp ();
 use Exporter 'import';
-use Scalar::Util qw(blessed);
+use Scalar::Util qw(blessed looks_like_number);
 use List::Util   ();
 use B            ();
 
-our @EXPORT_OK = qw(float32 driver_ndarray shape zeros copy_array convert_array int32 is_ndarray ndarray_has_type
+our @EXPORT_OK =
+    qw(float32 driver_ndarray shape zeros copy_array convert_array scalar_value check_value element_problem is_ndarray ndarray_has_type
     type_code type_name removed_option check_ndarray store_ndarray int_ndarray pdl_type);
 
 # Errors point at the caller of the public method, not at the helpers.
@@ -78,23 +79,92 @@ sub copy_array ($ref, $rank) {
     return [ map { copy_array($_, $rank - 1) } @$ref ];
 }
 
-# Values as CUDA::DriverAPI stores them in an int (I32)SvIV: truncated, then
-# the low 32 bits of the 64-bit integer (numbers beyond 64 bits saturate, so
-# 1e20 and inf give -1, -1e20 and -inf 0), nan as 0.
-sub int32 (@values) {
-    no warnings qw(uninitialized numeric);
+# DriverAPI's element type names, as they appear in its error messages.
+my %DRIVER_TYPE = (i => 'i32', f => 'f32', d => 'f64');
+my ($INT_MIN, $INT_MAX) = (-2147483648, 2147483647);
 
-    # pack 'l' gives exactly this (through the same SvIV), much faster, but
-    # refuses inf and nan.
-    local $@;
-    my @int = eval { unpack 'l*', pack 'l*', @values };
-    return @int unless $@;
-    return unpack 'l*', pack 'L*', map { ($_ != $_ ? 0 : int) & 0xFFFFFFFF } @values;
+# Why $value cannot be stored as $type (i, f or d), in the words of
+# CUDA::DriverAPI, or undef if it can. undef is not a problem (it counts as
+# 0). Floats take any number; an int takes a number whose fraction, if any,
+# is cut toward zero and that then fits in 32 bits. Nothing here warns.
+sub element_problem ($type, $value) {
+    return undef unless defined $value;    ## no critic (ProhibitExplicitReturnUndef)
+    return 'not a number' if ref $value || !looks_like_number($value);
+    return undef          if $type ne 'i';    ## no critic (ProhibitExplicitReturnUndef)
+    my $number = 0 + $value;
+    return 'not an integer' if $number != $number || $number == 9**9**9 || $number == -9**9**9;
+    $number = int $number;
+    return "outside $INT_MIN..$INT_MAX" if $number < $INT_MIN || $number > $INT_MAX;
+    return undef;    ## no critic (ProhibitExplicitReturnUndef)
+}
+
+# One argument as the GPU stores it: undef is 0, an int has its fraction cut
+# toward zero, and a value that is not a number, or an int that does not fit
+# in 32 bits, croaks (the message of CUDA::DriverAPI's fill and kernel
+# arguments).
+sub scalar_value ($type, $value) {
+    check_value($type, $value);
+    no warnings 'uninitialized';
+    return $type eq 'i' ? unpack('l', pack 'l', int $value) : 0 + $value;
+}
+
+# Croaks if $value cannot be stored as $type (see element_problem); returns
+# $value itself (so that a fill value keeps the sign of -0.0).
+sub check_value ($type, $value) {
+    if (my $problem = element_problem($type, $value)) {
+        Carp::croak("Invalid $DRIVER_TYPE{$type} value: $value ($problem)");
+    }
+    return $value;
+}
+
+# The elements of a row as int32 (see element_problem). pack 'l*' does it
+# all in one step for plain data, which is recognised by packing the result
+# back as doubles and getting the input's bytes (a fraction, a wrapped value
+# or -0.0 differ; text dies on the fatal numeric warning, inf and nan in
+# pack). The rest is looked at one element at a time, dying with the message
+# of CUDA::DriverAPI's write_array for the first element that does not fit.
+# $path is the position of the row, like "[2]".
+sub _int_row ($row, $path) {
+    my @int = eval {
+        no warnings qw(uninitialized numeric);
+        use warnings FATAL => 'numeric';
+        my @i = unpack 'l*', pack 'l*', @$row;
+        (pack 'd*', @i) eq (pack 'd*', @$row) ? @i : ();
+    };
+    return \@int if @int == @$row;
+
+    # Fractions (or -0.0): as doubles, the row is fine if every one lies in
+    # (INT_MIN - 1, INT_MAX + 1) and none is nan (then the sum is not), and
+    # pack 'l*' cuts the fractions toward zero. Not for text, inf or the rest.
+    my @d = eval {
+        no warnings qw(uninitialized numeric);
+        use warnings FATAL => 'numeric';
+        unpack 'd*', pack 'd*', @$row;
+    };
+    if (@d == @$row) {
+        my ($max, $min, $sum) = (List::Util::max(@d), List::Util::min(@d), List::Util::sum0(@d));
+        return [ unpack 'l*', pack 'l*', @d ] if $max < $INT_MAX + 1 && $min > $INT_MIN - 1 && $sum == $sum;
+    }
+    _check_row($row, 'i', $path);
+    no warnings 'uninitialized';
+    return [ unpack 'l*', pack 'l*', map { int } @$row ];    # (an IV, also for -0.5)
+}
+
+# Dies with DriverAPI's message for the first element of a row that is not a
+# number (or, for an int, does not fit).
+sub _check_row ($row, $type, $path) {
+    for my $k (0 .. $#$row) {
+        my $problem = element_problem($type, $row->[$k]) // next;
+        die "Invalid $DRIVER_TYPE{$type} element $path\[$k]: $row->[$k] ($problem)\n";
+    }
+    return;
 }
 
 # Copy of a nested array with every element converted the way the GPU stores
-# it: as int32 for i, rounded to single precision for f, as a double for d
-# (as CUDA::DriverAPI's SvNV: undef and text that is not a number give 0).
+# it: as int32 for i (a fraction cut toward zero, a value that does not fit
+# an error), rounded to single precision for f, as a double for d; undef is 0
+# and text that is not a number an error, with the messages of
+# CUDA::DriverAPI's write_array.
 # The shape is checked in the same pass, with the messages of
 # CUDA::DriverAPI's write_array (which the GPU engine reports): the first path
 # down the array gives the size of each level; a row of another size,
@@ -112,10 +182,17 @@ sub _convert ($node, $level, $rank, $type, $size, $path) {
             my ($k) = grep { ref $node->[$_] } 0 .. $#$node;
             die "Element $path\[$k] is a reference, not a number\n";
         }
-        no warnings qw(uninitialized numeric);
-        return _floats($node)    if $type eq 'f';
-        return [ int32(@$node) ] if $type eq 'i';
-        return [ unpack 'd*', pack 'd*', @$node ];
+        return _int_row($node, $path) if $type eq 'i';
+        my $row = eval {
+            no warnings qw(uninitialized numeric);
+            use warnings FATAL => 'numeric';    # text that is not a number
+            $type eq 'f' ? _floats($node) : [ unpack 'd*', pack 'd*', @$node ];
+        };
+
+        # (the fatal warning is lexical: _floats turns it on for itself)
+        return $row if $row;
+        _check_row($node, $type, $path);
+        die $@;
     }
     my @rows;
     for my $k (0 .. $#$node) {
@@ -136,6 +213,7 @@ sub _convert ($node, $level, $rank, $type, $size, $path) {
 # of List::Util::max and min over the floats.
 sub _floats ($row) {
     no warnings qw(uninitialized numeric);
+    use warnings FATAL => 'numeric';    # dies on text; the caller names the element
     my @f = unpack 'f*', pack 'f*', @$row;
     my ($max, $min) = (List::Util::max(@f), List::Util::min(@f));
     return \@f unless !($max < 16777216 && $min > -16777216);    # also when a nan hides the others
@@ -206,12 +284,11 @@ sub driver_ndarray ($ndarray) {
     return $ndarray->convert(PDL::Type->new('double'));
 }
 
-# A copy of a floating point ndarray as a long one, with the values the
-# documented way: the low 32 bits of the truncated number (see int32), as for
-# nested arrays, where a C cast would give INT_MIN beyond the range.
+# The ndarray as a long one, converted by PDL itself (the C cast of its
+# convert) unless it is one already; PerCUDA does not look at the values.
 sub int_ndarray ($ndarray) {
-    my $long = PDL->pdl(PDL::Type->new('long'), [ int32(@{ $ndarray->flat->unpdl }) ]);
-    return $long->reshape($ndarray->dims);
+    return $ndarray if $ndarray->type eq 'long';
+    return $ndarray->convert(PDL::Type->new('long'));
 }
 
 # Stores a nested array of dims $dims (outermost first) into the caller's

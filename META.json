@@ -47,7 +47,7 @@
       },
       "runtime" : {
          "recommends" : {
-            "CUDA::DriverAPI" : "v0.0.1",
+            "CUDA::DriverAPI" : "v0.1.0",
             "PDL" : "2.106"
          },
          "requires" : {

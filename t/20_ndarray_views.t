@@ -13,7 +13,6 @@ use PDL;
 
 my $here = quotemeta __FILE__;
 my $plus = 'my ($i) = thread_index(); $c->[$i] = $a->[$i] + 1;';
-my $NAN  = 9**9**9 / 9**9**9;
 
 for my $engine (ndarray_engines()) {
     subtest "$engine: views" => sub {
@@ -84,14 +83,14 @@ for my $engine (ndarray_engines()) {
             argument => [ a => 'int', c => 'int' ]
         );
         my $pc     = PerCUDA->context(engine => $engine);
-        my @values = (1.7, -2.7, 3e10, $NAN, -3e10, 2147483648, 1e19);
+        my @values = (1.7, -2.7, 2147483647.5, -2147483648.5, 0.9, -0.9, 1e9);
 
-        # as for nested arrays: the low 32 bits of the truncated number, nan as 0
+        # as for nested arrays: the fraction is cut toward zero (PDL's C cast does the same)
         my $want = $r->run([@values], [ (0) x @values ]);
-        is $want, [ 1, -2, -64771072, 0, 64771072, -2147483648, -1981284352 ], 'nested arrays';
+        is $want, [ 1, -2, 2147483647, -2147483648, 0, 0, 1000000000 ], 'nested arrays';
 
         for my $pdl (double, float) {
-            my @v        = $pdl == float ? (1.5, -2.5, 3e9, $NAN, -3e9, 2147483648) : @values;
+            my @v        = $pdl == float ? (1.5, -2.5, 3e8, 0.25, -0.75) : @values;
             my $expected = $r->run([@v],            [ (0) x @v ]);
             my $got      = $r->run(pdl($pdl, [@v]), zeroes(long, scalar @v));
             is $got->unpdl,                                     $expected, "a $pdl ndarray gives the same";
@@ -99,13 +98,13 @@ for my $engine (ndarray_engines()) {
             my $array = $pc->array(dims => [ scalar @v ], type => 'int');
             is $array->set(pdl($pdl, [@v]))->get, $expected, 'set() too';
         }
-        my $two = pdl(double, [ [ 3e10, 1.5 ], [ -1.5, $NAN ] ]);
+        my $two = pdl(double, [ [ 2e9, 1.5 ], [ -1.5, 0.5 ] ]);
         my $r2  = PerCUDA->new(
             engine   => $engine,
             source   => 'my ($i, $j) = thread_index(); $c->[$i][$j] = $a->[$i][$j];',
             argument => [ a => 'int', c => 'int' ]
         );
-        is $r2->run($two, zeroes(long, 2, 2))->unpdl, [ [ -64771072, 1 ], [ -1, 0 ] ], 'two dimensions';
+        is $r2->run($two, zeroes(long, 2, 2))->unpdl, [ [ 2000000000, 1 ], [ -1, 0 ] ], 'two dimensions';
         is $r->run(pdl(double, [ 1.5, 2.5, 3.5, 4.5, 5.5, 6.5 ])->slice('1:4:2'), zeroes(long, 2))->unpdl, [ 2, 4 ],
             'a view';
     };

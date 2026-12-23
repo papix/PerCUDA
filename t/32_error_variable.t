@@ -23,10 +23,17 @@ keeps 'context_available of a missing device' => sub { PerCUDA::Engine::GPU->con
 # a missing CUDA::DriverAPI makes the lookup fail, which uses eval inside
 keeps 'devices' => sub { PerCUDA->devices };
 
-# int32 tries pack first, which dies on inf and nan
-keeps 'array with inf in an int array' => sub { PerCUDA::array([ 1, 9**9**9, 3 ], type => 'int') };
-keeps 'array of floats'                => sub { PerCUDA::array([ 1, 2, 3 ]) };
-keeps 'array of ints'                  => sub { PerCUDA::array([ 1, 2, 3 ], type => 'int') };
+# an int row tries pack first, which dies on inf and nan; the error that follows is the caller's own
+keeps 'array with inf in an int array' => sub {
+    local $@;
+    eval { PerCUDA::array([ 1, 9**9**9, 3 ], type => 'int') }
+};
+keeps 'array with text in a float array' => sub {
+    local $@;
+    eval { PerCUDA::array([ 1, 'abc', 3 ]) }
+};
+keeps 'array of floats' => sub { PerCUDA::array([ 1, 2, 3 ]) };
+keeps 'array of ints'   => sub { PerCUDA::array([ 1, 2, 3 ], type => 'int') };
 
 # no home directory: the cache directory lookup
 keeps 'the cache directory lookup' => sub { local $ENV{HOME} = ''; PerCUDA::Compiler::default_cache_dir() };
