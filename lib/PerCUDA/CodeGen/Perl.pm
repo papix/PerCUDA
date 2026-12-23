@@ -240,6 +240,13 @@ sub _counting_loop ($self, $s) {
 
 # An expression whose value is discarded: $i++ needs no copy of the old value.
 sub _void ($self, $e) {
+
+    # && and || as a statement: their value, and so its conversion, is
+    # unused, and a converted deciding operand in a ?: would warn in void
+    # context; perl's own operators warn only where perl itself would.
+    if ($e->{t} eq 'bin' && ($e->{op} eq '||' || $e->{op} eq '&&')) {
+        return '((' . $self->_expr($e->{l}) . ") $e->{op} (" . $self->_void($e->{r}) . '))';
+    }
     return $self->_expr($e->{t} eq 'post' ? { %$e, t => 'pre' } : $e);
 }
 
@@ -428,9 +435,8 @@ sub _expr ($self, $e) {
             my $lc = $self->_expr($e->{l});
 
             # The condition is also the deciding operand when no conversion
-            # is needed: perl's own || and && return it without a second copy,
-            # which would warn in void context (e.g. a bare modulus).
-            return "($lc $op $rt)" if $lc eq $lt;
+            # is needed: perl's own || and && return it without a second copy.
+            return "(($lc) $op ($rt))" if $lc eq $lt;
             return $op eq '||' ? "($lc ? $lt : $rt)" : "($lc ? $rt : $lt)";
         }
         if ($BITOP{$op}) {

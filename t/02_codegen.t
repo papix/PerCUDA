@@ -322,7 +322,45 @@ subtest 'a condition that is only a modulus raises no perl warning' => sub {
         is $v->('$i % 2 || ($o->[$i] = 4);'),      [  4, -1,  4, -1,  4, -1 ], "$mode: % || statement";
         is $v->('$i % 2 && ($o->[$i] = 4);'),      [ -1,  4, -1,  4, -1,  4 ], "$mode: % && statement";
     }
+
+    # a left operand converted to the type of the result (int to float)
+    for my $mode (qw(fast compat exact)) {
+        my $f = sub ($source) {
+            PerCUDA->new(
+                engine   => 'perl',
+                mode     => $mode,
+                argument => [ o => 'f' ],
+                returns  => ['o'],
+                size     => [4],
+                source   => "my \$i = thread_index(); $source"
+            )->run([]);
+        };
+        is scalar $f->('($i % 3) || ($o->[$i] = 2.5);'), [ 2.5, 0, 0, 2.5 ], "$mode: converted % || statement";
+        is scalar $f->('my $g = 1.5; ($i % 3) && ($g = 2.5); $o->[$i] = $g;'), [ 1.5, 2.5, 2.5, 1.5 ],
+            "$mode: converted % && statement";
+        is scalar $f->('$o->[$i] = ($i % 3) || 2.5;'), [ 2.5, 1, 2, 2.5 ], "$mode: converted % || expression";
+    }
     is \@warnings, [], 'no warnings';
+
+    # only && and || are silenced: a useless statement of the kernel still warns
+    my $useless = PerCUDA->new(
+        engine   => 'perl',
+        argument => [ o => 'f' ],
+        returns  => ['o'],
+        size     => [2],
+        source   => 'my $i = thread_index(); $i + 1; $o->[$i] = 1.0;'
+    );
+    $useless->run([]);
+    like \@warnings, [qr/Useless use .* in void context/], 'a useless statement still warns';
+    @warnings = ();
+    PerCUDA->new(
+        engine   => 'perl',
+        argument => [ o => 'f' ],
+        returns  => ['o'],
+        size     => [2],
+        source   => 'my $i = thread_index(); my $g = 1.5; $g || ($i % 3); $o->[$i] = 1.0;'
+    )->run([]);
+    like \@warnings, [qr/Useless use of modulus/], 'so does a useless operand of ||, as in perl';
 };
 
 done_testing;
