@@ -20,8 +20,12 @@ Setup, commands, layout and style are in `CONTRIBUTING.md`; read it first.
   `PerCUDA::Data::removed_option` at every entry point.
 - Versions are dotted Semantic Versioning, `v0.0.1` first (the maintainer's
   decision; see VERSIONING in `lib/PerCUDA.pm`). Never write a decimal
-  version such as `0.02`: version.pm reads it as `v0.20.0`. Release with
-  `minil prepare vX.Y.Z`, then `minil release --skip-prepare`.
+  version such as `0.02`: version.pm reads it as `v0.20.0`. Releases go
+  through GitHub Actions: `tagpr.yml` keeps a release pull request open that
+  runs `minil prepare` with the next version (patch by default; label it
+  `tagpr:minor` or `tagpr:major`); merging it tags the release and
+  `release.yml` uploads the tarball to PAUSE (secret `PAUSE_TOKEN`,
+  environment `release`). Do not run `minil release` by hand.
 - English only (the maintainer's decision): code, docs, commit messages, pull
   requests and issues. `author/check-english.pl` flags Japanese text in files
   (run by `author/lint.sh`, the pre-commit hook on staged files and
