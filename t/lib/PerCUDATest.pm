@@ -22,10 +22,13 @@ $ENV{PERCUDA_CACHE_DIR} = "$CACHE";
 delete $ENV{PERCUDA_ENGINE};
 
 # Whether a GPU can be used. The tests skip only when there is none to use:
-# no CUDA::DriverAPI, no libcuda, or no device (CUDA_ERROR_NO_DEVICE,
-# CUDA_ERROR_NOT_INITIALIZED, or a device count of 0). Any other reason (out
-# of memory, a driver error, a CUDA::DriverAPI that is too old) means the GPU
-# tests did not run although they could have, so it dies instead of skipping
+# no CUDA::DriverAPI, no usable driver (libcuda missing or unusable, the
+# toolkit's stub, a driver too old or mismatched: the codes cannot tell a
+# machine without a GPU from one with a broken setup, and installs must not
+# fail), or no device (CUDA_ERROR_NO_DEVICE, CUDA_ERROR_NOT_INITIALIZED, or a
+# device count of 0), as CUDA::DriverAPI's own tests do. Any other reason
+# (out of memory, a CUDA::DriverAPI too old for PerCUDA) means the GPU tests
+# did not run although they could have, so it dies instead of skipping
 # silently. The decision is made on the error object (->name), as the
 # CUDA::DriverAPI errors are objects; only a missing or unusable libcuda,
 # which CUDA::DriverAPI reports as a plain message, is matched by text.
@@ -46,13 +49,20 @@ sub _no_gpu_or_die () {
     die "GPU tests cannot run, and it is not for lack of a GPU: $why\n";
 }
 
+# The CUDA errors that mean there is no GPU to use.
+my $NO_GPU = join '|',
+    qw(NO_DEVICE NOT_INITIALIZED STUB_LIBRARY INSUFFICIENT_DRIVER SYSTEM_DRIVER_MISMATCH COMPAT_NOT_SUPPORTED_ON_DEVICE);
+
 # Whether $driver (the class CUDA::DriverAPI) has a device to use: true when
 # it does, false when there is no GPU, a die for any other failure.
 sub _gpu_usable ($driver) {
     (my $file = "$driver.pm") =~ s{::}{/}g;
     my $failed = sub ($err) {
-        return 1 if blessed $err && $err->can('name') && $err->name =~ /\ACUDA_ERROR_(?:NO_DEVICE|NOT_INITIALIZED)\z/;
-        return 1 if !ref $err && $err =~ /\ACan't locate \Q$file\E |\ACUDA driver not (?:found|usable)/;
+        return 1
+            if blessed $err
+            && $err->can('name')
+            && $err->name =~ /\ACUDA_ERROR_(?:$NO_GPU)\z/;
+        return 1 if !ref $err && $err =~ /\ACan't locate \Q$file\E |\ACUDA driver (?:not found|not usable|too old)/;
         die "GPU tests cannot run, and it is not for lack of a GPU: $err\n";
     };
     local $@;

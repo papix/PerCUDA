@@ -35,7 +35,11 @@ sub err ($name, @message) { return Fake::Error->new($name, @message) }
 ok usable(),                                      'a device is usable';
 ok !PerCUDATest::_gpu_usable('No::Such::Driver'), 'not installed: skip';
 
-for my $name (qw(CUDA_ERROR_NO_DEVICE CUDA_ERROR_NOT_INITIALIZED)) {
+for my $name (
+    qw(CUDA_ERROR_NO_DEVICE CUDA_ERROR_NOT_INITIALIZED CUDA_ERROR_STUB_LIBRARY CUDA_ERROR_INSUFFICIENT_DRIVER
+    CUDA_ERROR_SYSTEM_DRIVER_MISMATCH CUDA_ERROR_COMPAT_NOT_SUPPORTED_ON_DEVICE)
+    )
+{
     ok !usable(on_count  => err($name)),            "$name from device_count: skip, whatever the message says";
     ok !usable(on_device => err($name)),            "$name from device: skip";
     ok !usable(on_count  => err($name, 'garbled')), "$name: the name decides";
@@ -50,12 +54,14 @@ for my $name (qw(CUDA_ERROR_OUT_OF_MEMORY CUDA_ERROR_INVALID_DEVICE)) {
 }
 
 # libcuda missing or unusable is a plain message of CUDA::DriverAPI
-for my $text ('CUDA driver not found: libcuda.so.1', 'CUDA driver not usable: cuDriverGetVersion returned CUresult 34')
+for my $text (
+    'CUDA driver not found: libcuda.so.1',
+    'CUDA driver not usable: cuDriverGetVersion returned CUresult 34',
+    'CUDA driver too old: libcuda.so.1 lacks cuGetProcAddress_v2'
+    )
 {
     (my $copy = $text) =~ s/ at .*//;
     ok !usable(on_count => "$copy at x line 1.\n"), "driver message skips: $copy";
 }
-like dies { usable(on_count => "CUDA driver too old: libcuda.so.1 lacks cuGetProcAddress_v2\n") },
-    qr/not for lack of a GPU/, 'a driver that is too old dies';
 
 done_testing;
