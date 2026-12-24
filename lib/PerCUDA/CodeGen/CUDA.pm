@@ -165,8 +165,8 @@ sub generate ($self) {
     my $body     = join '', map { $self->_stmt($_, 1) } @{ $an->ast->{body} };
     my $prologue = join '', map { "    $_\n" } @prologue;
     my $prelude  = $PRELUDE;
-    $prelude .= PerCUDA::Math::c_prelude() if $self->{portable};
-    $prelude .= $CHECK_PRELUDE             if $self->{check};
+    $prelude .= PerCUDA::Math::c_prelude($body) if $self->{portable};
+    $prelude .= $CHECK_PRELUDE                  if $self->{check};
     return "$prelude\nextern \"C\" __global__ void $KERNEL_NAME(" . join(', ', @params) . ") {\n$prologue$body}\n";
 }
 

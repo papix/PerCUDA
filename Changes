@@ -2,6 +2,12 @@ Revision history for Perl extension PerCUDA
 
 {{$NEXT}}
 
+    - mode => 'exact': sin and cos of huge arguments are accurate for every
+      finite argument (within about 1.3 ulp) instead of returning values far
+      outside [-1, 1] or inf from 2**31 (single) or 2**40 (double); larger
+      arguments are reduced with the bits of 2/pi (Payne and Hanek) using
+      only the operations PerCUDA::Math allows, identically on both engines
+      and unchanged below 1.3e4 (single) and 2e8 (double)
     - The perl engine no longer warns "Useless use of ... in void context"
       for a kernel that uses && or || as a statement (e.g. a bare modulus
       as the left operand, also when it is converted to float); a useless
