@@ -2,6 +2,11 @@ Revision history for Perl extension PerCUDA
 
 {{$NEXT}}
 
+    - The perl engine no longer warns "Useless use of ... in void context"
+      for a kernel that uses && or || as a statement (e.g. a bare modulus
+      as the left operand, also when it is converted to float); a useless
+      operand or statement still warns where perl itself would
+
 v0.0.1 2026-12-06T14:09:11Z
 
     - First release to CPAN: a rebuild of the 2013 prototype for Perl 5.40

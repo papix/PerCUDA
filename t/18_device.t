@@ -108,6 +108,90 @@ for my $engine (both_engines()) {
 is $result{gpu}, $result{perl}, 'set, fill, copy_from and clone give the same values on both engines'
     if gpu_available();
 
+# Empty dimensions and rank 3, against a model written in plain Perl: the
+# value after each operation is computed from the type's conversion alone.
+my sub convert ($type, $v) {
+    return $type eq 'int' ? int($v) : $type eq 'float' ? unpack('f', pack 'f', $v) : $v;
+}
+
+# a nested array of the given dimensions; a zero dimension ends the nesting,
+# as `get` returns it (the rows below it do not exist)
+my sub nested ($dims, $value) {
+    my $build;
+    $build = sub ($axis, @index) {
+        return $value->(@index) if $axis == @$dims;
+        return []               if $dims->[$axis] == 0 && $axis < $#$dims;
+        return [ map { $build->($axis + 1, @index, $_) } 0 .. $dims->[$axis] - 1 ];
+    };
+    return $build->(0);
+}
+
+for my $engine (both_engines()) {
+    subtest "$engine: empty dimensions" => sub {
+        my $pc = PerCUDA->context(engine => $engine);
+        for my $type (qw(int float double)) {
+            for my $dims ([0], [ 0, 3 ], [ 3, 0 ], [ 2, 0, 2 ], [ 0, 0, 0 ]) {
+                my $name  = "$type [@$dims]";
+                my $empty = nested($dims, sub { 0 });
+                my $a     = $pc->array(type => $type, dims => $dims);
+                is $a->get,                                                      $empty, "$name: get";
+                is $a->fill(2.5)->get,                                           $empty, "$name: fill changes nothing";
+                is $a->clone->get,                                               $empty, "$name: clone";
+                is $pc->array(type => $type, dims => $dims)->copy_from($a)->get, $empty, "$name: copy_from";
+                is [ $a->sum, $a->min, $a->max, $a->argmin, $a->argmax ], [ 0, undef, undef, undef, undef ],
+                    "$name: reductions of nothing";
+            }
+        }
+    };
+
+    subtest "$engine: rank 3 against a plain-Perl model" => sub {
+        my $pc = PerCUDA->context(engine => $engine);
+        for my $dims ([ 2, 3, 4 ], [ 1, 1, 5 ], [ 3, 1, 2 ], [ 4, 5, 1 ]) {
+            my $cell = sub (@i) { $i[0] * 100 + $i[1] * 10 + $i[2] + 0.3 };    # all different, not exact in float
+            for my $type (qw(int float double)) {
+                my $name  = "$type [@$dims]";
+                my $input = nested($dims, $cell);
+                my $want  = nested($dims, sub (@i) { convert($type, $cell->(@i)) });
+                my $a     = $pc->array($input, type => $type);
+                is $a->get, $want, "$name: array keeps every element in place";
+                my $b = $pc->array(type => $type, dims => $dims)->set($input);
+                is $b->get, $want, "$name: set";
+                my $clone = $b->clone;
+                my $copy  = $pc->array(type => $type, dims => $dims)->copy_from($b);
+                is $clone->get,                 $want,                                       "$name: clone";
+                is $copy->get,                  $want,                                       "$name: copy_from";
+                is $b->fill(-1.5)->get,         nested($dims, sub { convert($type, -1.5) }), "$name: fill";
+                is [ $clone->get, $copy->get ], [ $want, $want ], "$name: the clone and the copy do not share elements";
+
+                # a kernel writes the original in place: copies must not see it
+                my $source = $pc->array($input, type => $type);
+                my $kept   = $source->clone;
+                my $copied = $pc->array(type => $type, dims => $dims)->copy_from($source);
+                PerCUDA->new(
+                    engine    => $engine,
+                    precision => $type eq 'double' ? 'double' : 'single',
+                    argument  => [ u => $type ],
+                    source    => 'my ($i, $j, $k) = thread_index(); $u->[$i][$j][$k] = $u->[$i][$j][$k] + 1;',
+                )->run($source);
+                is $source->get, nested($dims, sub (@i) { convert($type, convert($type, $cell->(@i)) + 1) }),
+                    "$name: a kernel writes in place";
+                is [ $kept->get, $copied->get ], [ $want, $want ], "$name: copies are not changed by a kernel";
+
+                # reductions from the model: the values grow along the row-major order
+                my $flatten;
+                $flatten = sub ($v) {
+                    return ref $v ? map { $flatten->($_) } @$v : $v;
+                };
+                my @flat = $flatten->($want);
+                is $a->argmax, [ map { $_ - 1 } @$dims ], "$name: argmax is the last cell";
+                is $a->argmin, [ 0, 0, 0 ],               "$name: argmin is the first cell";
+                is $a->max,    $flat[-1],                 "$name: max";
+                is $a->min,    $flat[0],                  "$name: min";
+            }
+        }
+    };
+}
+
 subtest 'mixed engines' => sub {
     skip_all 'no GPU' unless gpu_available();
     my $g = PerCUDA->context(engine => 'gpu')->array(type => 'float', dims => [2]);

@@ -22,9 +22,35 @@ my @NAMES = qw(exp log sin cos atan2 pow floor/ceil sqrt pow2);
 
 srand 7;
 my @in = (0, -0.0, 1, -1, 0.5, 2, 3.14159265, -2.718, 88, -103, 1e-30, 1e30, 9**9**9, -9**9**9);
+
+# subnormals of both precisions, nan, arguments too large for a naive range
+# reduction, and the edges of pow's exponent
+push @in,
+    (
+    2**-149,           -(2**-149),              2**-140,   2**-126,
+    2**-1074,          2**-1060,                2**-1022,  0.75 * 2**-1022,
+    9**9**9 - 9**9**9, 1e5,                     -1e5,      1e8 + 0.5,
+    2**31,             -(2**31),                2**40 + 1, 1e15,
+    -1e15,             6.283185307179586 * 1e6, 2**53 - 1, 0.9999999,
+    1.0000001,         2**-24,                  710,       -745,
+    88.7,              -87.3,                   3.5,       -3.5,
+    1e-8,
+    );
 push @in, map { (rand(2) - 1) * (10**(rand(8) - 3)) } 1 .. 2000;
 my @in2 = map { (rand(2) - 1) * 4 } @in;
 $in2[$_] = int $in2[$_] for grep { $_ % 5 == 0 } 0 .. $#in2;    # integer exponents for negative bases
+{
+    # exponents at the edges: 0, +-1, huge, the largest odd integer, half integers, nan, inf
+    my @edge = (
+        0, 1, -1, 0.5, -0.5, 2, -2, 3, -3, 1024, -1024,
+        2**24 + 1,
+        2**53 - 1,
+        1e30, 9**9**9, -9**9**9, 9**9**9 - 9**9**9,
+        0.5,  1e-30
+    );
+    $in2[$_] = $edge[ $_ % @edge ] for 0 .. 43;    # every special base meets an edge exponent
+    $in2[ $_ + 44 ] = $edge[$_] for 0 .. $#edge;
+}
 
 my sub run ($engine, $mode, $type) {
     my $r = PerCUDA->new(
@@ -98,15 +124,67 @@ subtest 'accuracy of the exact mode functions' => sub {
     for my $i (0 .. $#in) {
         my ($v, $w) = ($in[$i], $in2[$i]);
         my %ref = (exp => exp($v / 4), sin => sin($v), cos => cos($v), atan2 => atan2($w, $v));
-        $ref{log} = log($v) if $v > 0;
-        for my $k (0 .. 4) {
+        $ref{log}  = log($v)  if $v > 0;
+        $ref{pow}  = $v**$w   if $v > 0 && $v != 9**9**9 && $w == $w && abs($w) != 9**9**9;
+        $ref{sqrt} = sqrt($v) if $v >= 0;
+        for my $k (0 .. 5, 7) {
             my $r = $ref{ $NAMES[$k] } // next;
-            next if abs($r) < 1e-3 || abs($r) > 1e300 || ($k == 2 || $k == 3) && abs($v) > 1e8;
-            my $u = ulps($out->[$i][$k], $r, 'd');
+            next if ($k == 2 || $k == 3) && abs($v) > 2e8;    # the documented range of sin and cos
+            next if $k == 5 && (abs($r) < 2**-1000 || abs($r) == 9**9**9);    # pow's own over- and underflow
+            next if abs($r) > 1e300 || $r != $r || abs($r) == 9**9**9;
+            my $got = $out->[$i][$k];
+            my $u;
+            if (abs($r) < 1e-3) {
+
+                # no relative accuracy near a zero of the function (sin(pi)):
+                # the absolute error counts, in ulps of 1.0
+                $u = abs($got - $r) / 2**-52;
+            }
+            else {
+                $u = ulps($got, $r, 'd');
+            }
             $worst{ $NAMES[$k] } = $u if $u > ($worst{ $NAMES[$k] } // 0);
         }
     }
-    cmp_ok $worst{$_}, '<=', 4, "$_ within 4 ulp (worst $worst{$_})" for sort keys %worst;
+    for my $name (sort keys %worst) {
+        my $limit = $name eq 'pow' ? 32 : $name eq 'sqrt' ? 0 : 4;    # sqrt is correctly rounded
+        cmp_ok $worst{$name}, '<=', $limit, "$name within $limit ulp (worst $worst{$name})";
+    }
+};
+
+subtest 'sin and cos of huge arguments stay within [-1, 1]' => sub {
+    require PerCUDA::Math;
+    my $inf = 9**9**9;
+    for my $type (qw(f d)) {
+        my $sin = \&{"PerCUDA::Math::sin_$type"};
+        my $cos = \&{"PerCUDA::Math::cos_$type"};
+        my @bad;
+        for my $v (1e5, 1e8, 2**31, 2**40 + 1, 1e15, 1e30, 2**100, 3e38, -1e30) {
+            for my $f ($sin, $cos) {
+                my $r = $f->($v);
+                push @bad, "$v: $r" unless $r == $r && abs($r) <= 1;
+            }
+        }
+
+        # Beyond the documented range only precision may be lost; today the
+        # reduction overflows (single from 2**31, double from 2**40).
+        todo 'sin and cos of finite huge arguments leave [-1, 1] in exact mode' => sub {
+            is scalar(@bad), 0, "$type: |sin|, |cos| <= 1 for every finite argument" or diag join "\n", @bad[ 0 .. 3 ];
+        };
+    }
+};
+
+subtest 'special inputs through the perl engine' => sub {
+    my $nan = 9**9**9 - 9**9**9;
+    for my $mode (qw(compat exact)) {
+        my $out = run('perl', $mode, 'd');
+        my ($i) = grep { $in[$_] != $in[$_] } 0 .. $#in;
+        is [ map { "$_" } @{ $out->[$i] }[ 0 .. 5, 7 ] ], [ ('NaN') x 6, 'NaN' ], "$mode: nan in, nan out"
+            unless $in2[$i] == 0;
+        my ($tiny) = grep { $in[$_] == 2**-1074 } 0 .. $#in;
+        is $out->[$tiny][7], sqrt(2**-1074), "$mode: sqrt of the smallest subnormal";
+        is $out->[$tiny][2], 2**-1074,       "$mode: sin of a subnormal is the subnormal" if $mode eq 'exact';
+    }
 };
 
 subtest 'C99 Annex F special cases of pow and atan2' => sub {

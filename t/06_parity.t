@@ -1,10 +1,37 @@
 use v5.40;
 use Test2::V0;
 use lib 't/lib';
-use PerCUDATest;
+use PerCUDATest qw(:DEFAULT :reference);
 use PerCUDA;
+use Math::BigInt;
+use POSIX ();
 
-# The perl engine follows the GPU semantics, so these must agree exactly.
+# The perl engine follows the GPU semantics, so these must agree exactly,
+# and each result must be what the model of PerCUDATest computes (written
+# from the documented semantics, not from the code generator).
+my sub unsigned ($v) { return $v & 0xFFFFFFFF }
+my sub signed   ($v) { return ref_i32(unsigned($v)) }
+my %REFERENCE = (
+    'bit operations on negative numbers' => sub ($v) {
+        my $u    = unsigned($v);
+        my $bits = signed((($u & unsigned(-6)) | ($u ^ 3)));
+        return ref_i32($bits + ref_i32($v * 8) + POSIX::floor($v / 4) + (-$v - 1));    # >> 2 floors
+    },
+    'comparisons and not yield 0/1' => sub ($v) {
+        return ($v < 0) * 1000 + ($v == 3) * 100 + ($v == 0 ? 1 : 0) * 10 + ($v >= 7 ? 1 : 0);
+    },
+    'stores into int arrays truncate' => sub ($v) { return ref_f2i(ref_f32($v / 4)) },
+    'integers wrap around at 32 bits' => sub ($v) {
+
+        # wrapping commutes with + - *, so the exact value is wrapped once
+        my $w = 2147483600 + $v + 100 + 1;
+        return ref_i32(Math::BigInt->new($v * 100003)->bpow(2) - $w + Math::BigInt->new(100003)->bpow(2));
+    },
+    'modulus by zero is 0' => sub ($v) {
+        my $d = ref_mod($v, 3);
+        return ref_i32(ref_mod(7, $d) + ref_mod($v, 0) + ref_mod($v, -1) + ref_mod(-2147483648, -1) + ref_mod($v, -7));
+    },
+);
 my %CASE = (
     'bit operations on negative numbers' => <<'K',
 my $x = thread_index();
@@ -26,7 +53,7 @@ my $v = $in->[$x] * 100003;
 my $w = 2147483600 + $in->[$x];
 $w += 100;
 $w++;
-$out->[$x] = $v * $v + -$w + 3 ** 25;
+$out->[$x] = $v * $v + -$w + 100003 * 100003;
 K
     'modulus by zero is 0' => <<'K',
 my $x = thread_index();
@@ -79,8 +106,8 @@ for my $name (sort keys %CASE) {
             );
             $result{$engine} = $r->run([ -40 .. 40 ], []);
         }
-        ok !grep({ $_ != int $_ } @{ $result{perl} }), 'perl results are integers';
-        is $result{gpu}, $result{perl}, 'perl and gpu agree exactly' if $result{gpu};
+        is $result{perl}, [ map { $REFERENCE{$name}->($_) } -40 .. 40 ], 'perl gives the values of the model';
+        is $result{gpu},  $result{perl},                                 'perl and gpu agree exactly' if $result{gpu};
     };
 }
 

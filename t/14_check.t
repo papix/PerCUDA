@@ -95,6 +95,141 @@ K
     };
 }
 
+# The edge of each dimension: the last valid index (n - 1, and 0) is read, the
+# next one (n, and -1) dies naming that dimension, for ranks 1 to 3. The
+# expected values come from a plain loop over the data.
+subtest 'edges of every dimension' => sub {
+    for my $engine (both_engines()) {
+        for my $dims ([5], [ 2, 3 ], [ 2, 3, 4 ]) {
+            my $rank = @$dims;
+            my @v    = map { "\$v$_" } 0 .. $rank - 1;
+            my @n    = map { "\$n$_" } 0 .. $rank - 1;
+            my $head = 'my (' . join(', ', @v) . ') = thread_index(); my (' . join(', ', @n) . ') = grid_size();';
+            my $data;
+            my $fill = sub ($fill, @at) {
+                return @at == $rank
+                    ? 1 + join('', map { $_ } @at)
+                    : [ map { $fill->($fill, @at, $_) } 0 .. $dims->[@at] - 1 ];
+            };
+            $data = $fill->($fill);
+            for my $axis (0 .. $rank - 1) {
+                my $access = sub ($index) {
+                    '$in->' . join '', map { '[' . ($_ == $axis ? $index : $v[$_]) . ']' } 0 .. $rank - 1;
+                };
+                my $store = '$out->' . join '', map { "[$_]" } @v;
+                my $label = "$engine, rank $rank, dimension $axis";
+                my $n     = $dims->[$axis];
+
+                for my $case ([ $n - 1, $n - 1 ], [ 0, 0 ]) {
+                    my ($index, $expected_index) = @$case;
+                    my $source = "$head $store = " . $access->($index == 0 ? '0' : "$n[$axis] - 1") . ';';
+                    my $got    = scalar runner($engine, $source, size => 'in')->run($data, []);
+                    my $walk;
+                    $walk = sub ($node, @at) {
+                        return ref $node ? [ map { $walk->($node->[$_], @at, $_) } 0 .. $#$node ] : do {
+                            my @from = @at;
+                            $from[$axis] = $expected_index;
+                            my $x = $data;
+                            $x = $x->[$_] for @from;
+                            $x;
+                        };
+                    };
+                    is $got, $walk->($data), "$label: index $index is valid";
+                }
+                for my $case ([ $n, "$n[$axis]" ], [ -1, "$n[$axis] - $n[$axis] - 1" ]) {
+                    my ($index, $code) = @$case;
+                    my $source = "$head $store = " . $access->($code) . ';';
+                    like dies { runner($engine, $source, size => 'in')->run($data, []) },
+                        qr/\$in, dimension $axis, index $index is not in 0 \.\. @{[ $n - 1 ]}\b/,
+                        "$label: index $index dies";
+                }
+            }
+        }
+    }
+};
+
+subtest 'float, nan and wrapping indices' => sub {
+    for my $engine (both_engines()) {
+        my $source = sub ($index) {
+            "my (\$x, \$y) = thread_index(); my \$z = \$in->[\$x][\$y] - \$in->[\$x][\$y]; my \$nan = \$z / \$z;"
+                . " my \$big = 2147483647; my \$wrap = \$big; \$wrap += 2147483647; \$wrap += 3;"
+                . " \$out->[\$x][\$y] = \$in->[\$x][$index];";
+        };
+        my %ok = (
+            '2.9999 truncates to 2'            => [ '2.9999',  [ [ 3, 3, 3 ], [ 6, 6, 6 ] ] ],
+            'nan is saturated to 0, as a cast' => [ '$nan',    [ [ 1, 1, 1 ], [ 4, 4, 4 ] ] ],
+            'an int index wraps around to 1'   => [ '$wrap',   [ [ 2, 2, 2 ], [ 5, 5, 5 ] ] ],
+            '-0.9999 truncates to 0'           => [ '-0.9999', [ [ 1, 1, 1 ], [ 4, 4, 4 ] ] ],
+        );
+        for my $name (sort keys %ok) {
+            my ($index, $expected) = @{ $ok{$name} };
+            is scalar runner($engine, $source->($index))->run($grid, []), $expected, "$engine: $name";
+        }
+        my %bad = (
+            '3.0001 truncates to 3'                => [ '3.0001',         3 ],
+            '-1.0001 truncates to -1'              => [ '-1.0001',       -1 ],
+            'an int index wraps around to INT_MIN' => [ '$big + 1 + $y', -2147483648 ],
+        );
+        for my $name (sort keys %bad) {
+            my ($index, $shown) = @{ $bad{$name} };
+            like dies { runner($engine, $source->($index))->run($grid, []) },
+                qr/\$in, dimension 1, index $shown is not in 0 \.\. 2/, "$engine: $name";
+        }
+    }
+};
+
+subtest 'a grid without threads has nothing to check' => sub {
+    for my $size ([ 0, 3 ], [ 3, 0 ], [ 0, 0 ]) {
+        my $r = runner('perl', 'my ($x, $y) = thread_index(); $out->[$x][$y] = $in->[$x + 9][$y + 9];', size => $size,);
+        my $out = [];
+        is scalar $r->run([], $out), [ (map { [] } 1 .. $size->[0]) ], "perl: size @$size";
+    }
+};
+
+subtest 'check with perl_processes' => sub {
+    my $double = 'my ($x, $y) = thread_index(); $out->[$x][$y] = $in->[$x][$y] * 2;';
+    for my $processes (1, 2, 3, 'max') {
+        is scalar runner('perl', $double, perl_processes => $processes)->run($grid, []), [ [ 2, 4, 6 ], [ 8, 10, 12 ] ],
+            "perl_processes $processes: no error";
+    }
+
+    # the failing thread is in a later row, so a worker other than the first reports it
+    like dies {
+        runner('perl', 'my ($x, $y) = thread_index(); $out->[$x][$y] = $in->[$x][$y + $x];', perl_processes => 2)
+            ->run($grid, [])
+    }, qr/\$in, dimension 1, index 3 is not in 0 \.\. 2 \(thread \$x=1, \$y=2\)/, 'a later row, in a worker';
+
+    # arrays the analysis proves covered are not uploaded, but still checked
+    my $wide = [ [ 9, 9, 9 ], [ 9, 9, 9 ] ];
+    my $r    = runner('perl', $double, perl_processes => 2);
+    is scalar $r->run($grid, $wide), [ [ 2, 4, 6 ], [ 8, 10, 12 ] ], 'a prefilled covered array';
+    for my $processes (1, 2) {
+        like dies {
+            runner(
+                'perl',
+                'my ($x, $y) = thread_index(); $out->[$x][$y + 1] = $in->[$x][$y];',
+                perl_processes => $processes
+            )->run($grid, [ [ 9, 9, 9 ], [ 9, 9, 9 ] ])
+        }, qr/\$out, dimension 1, index 3 is not in 0 \.\. 2/, "a prefilled array written out of range ($processes)";
+    }
+};
+
+subtest 'the serial perl engine reports the first failing thread in its order' => sub {
+
+    # (0, 2) comes before (1, 0): x is the outer loop and y the inner one
+    my $source = 'my ($x, $y) = thread_index(); my $i = $x; $i += 5 if ($x == 0 && $y == 2) || ($x == 1 && $y == 0);'
+        . ' $out->[$x][$y] = $in->[$i][$y];';
+    like dies { runner('perl', $source)->run($grid, []) }, qr/dimension 0, index 5 .*\(thread \$x=0, \$y=2\)/,
+        'first thread in the order of the loops';
+    like dies { runner('perl', $source, perl_processes => 2)->run($grid, []) },
+        qr/dimension 0, index 5 .*\(thread \$x=[01], \$y=[02]\)/, 'a worker reports one of them';
+
+    # two indices out of range in one access: the first dimension
+    like dies {
+        runner('perl', 'my ($x, $y) = thread_index(); $out->[$x][$y] = $in->[$x + 5][$y + 7];')->run($grid, [])
+    }, qr/dimension 0, index 5 /, 'the first dimension of one access';
+};
+
 like dies {
     runner('perl', 'my ($x, $y) = thread_index(); $out->[$x][$y] = $in->[$x + 1][$y];', perl_processes => 2)
         ->run($grid, [])

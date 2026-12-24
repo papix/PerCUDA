@@ -105,6 +105,7 @@ SKIP: {
 
 subtest 'int32 converts like (I32)SvIV' => sub {
     no warnings qw(uninitialized numeric);
+    test_seed(11);    # the random values below
     my $inf = 9**9**9;
     my sub reference ($v) { return unpack 'l', pack 'L', ($v != $v ? 0 : int $v) & 0xFFFFFFFF }
     my @values = (
