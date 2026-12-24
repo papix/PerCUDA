@@ -72,10 +72,7 @@ sub context_available ($class, $device = 0) {
             unless CUDA::DriverAPI->can('device');
         die "PerCUDA needs CUDA::DriverAPI $MIN_DRIVER or later (this is $CUDA::DriverAPI::VERSION), which wraps\n"
             . "values that do not fit instead of refusing them; update it\n"
-            unless eval { CUDA::DriverAPI->VERSION($MIN_DRIVER); 1 }
-
-            # (a build of the development branch before the release still says v0.0.1)
-            || CUDA::DriverAPI->can('_element_problem');
+            unless eval { CUDA::DriverAPI->VERSION($MIN_DRIVER); 1 };
         CUDA::DriverAPI->device($device);
     } // do {
         my $err     = $@;
