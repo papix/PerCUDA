@@ -608,8 +608,7 @@ named). `float` and `double` values must be numbers: text that is not one
 (`abc`, `12x`, an empty string) croaks too, and `float` values are rounded
 to single precision. Only undef still counts as 0, in arrays and scalars. An
 integer beyond 2\*\*53 (or a string of digits) is rounded to the nearest float
-in one step, as the GPU engine does, not through a double first. (Versions
-before v0.1.0 wrapped ints at 32 bits and read text as 0.)
+in one step, as the GPU engine does, not through a double first.
 - The GPU engine indexes arrays with 32-bit integers, so an array (or device
 array) with more than 2147483647 elements is refused with an error; the perl
 engine has no such limit.
