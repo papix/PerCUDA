@@ -148,4 +148,29 @@ subtest 'written ndarrays are the default returns' => sub {
     }
 };
 
+# An int array made from an ndarray of another type takes PDL's own
+# conversion (its C cast, which cuts fractions), on both engines. Values
+# outside the int range are PDL's business and are not tried.
+subtest 'ndarrays of another type for an int array' => sub {
+    for my $engine (ndarray_engines()) {
+        my $pc = PerCUDA->new(
+            engine   => $engine,
+            argument => [ a => 'i', out => 'i' ],
+            source   => 'my $x = thread_index(); $out->[$x] = $a->[$x];',
+        );
+        my $context = PerCUDA->context(engine => $engine);
+        my @values  = (1.7, -2.7, 0.5, -0.5, 2e9,        -2e9,        7);
+        my @want    = (1,   -2,   0,    0,   2000000000, -2000000000, 7);
+        for my $type (double, float) {
+            my $ndarray = pdl($type, [@values]);
+            my $name    = "$engine: $type";
+            is $pc->run($ndarray, zeroes(long, scalar @values))->unpdl,                        \@want, "$name: run";
+            is $context->array($ndarray, type => 'int')->get,                                  \@want, "$name: array()";
+            is $context->array(dims => [ scalar @values ], type => 'int')->set($ndarray)->get, \@want, "$name: set()";
+        }
+        my $byte = pdl(byte, [ 1, 200, 255 ]);
+        is $pc->run($byte, zeroes(long, 3))->unpdl, [ 1, 200, 255 ], "$engine: byte";
+    }
+};
+
 done_testing;

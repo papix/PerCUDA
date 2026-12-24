@@ -205,8 +205,9 @@ Framework for Perl" (Fukumoto and Ishiura, IEICE Technical Report, 2014) and
     `$ndarray->at($j, $i)`. The GPU engine copies ndarrays without any
     per-element conversion, which makes it many times faster than nested arrays
     (see ["PERFORMANCE"](#performance)); an input ndarray of another type is converted as a
-    nested array would be (a `float` or `double` ndarray for an `int` argument
-    keeps the low 32 bits of each value). A
+    nested array would be, except that PDL itself converts it (a `float` or
+    `double` ndarray for an `int` argument is cut toward zero by PDL's `convert`,
+    and PerCUDA does not look at the values; keep them within the int range). A
     returned ndarray is filled in place, fastest when it has the
     type of its argument (`long`, `float` or `double` for `int`, `float` or
     `double`); one of another type receives the values converted to its own
@@ -596,12 +597,18 @@ for a negative value.
 - Values are converted like C casts as the GPU performs them: in a
 kernel, a float converted to int is truncated and saturated at the int range,
 nan giving 0; an int compared with a float is converted to float first.
-- The arrays and scalars passed to `run` are converted as the GPU
-stores them: `int` values keep their low 32 bits (nan and -inf give 0, inf
--1), `float` values are rounded to single precision, and values that are not
-numbers (undef, strings) give 0. An integer beyond 2\*\*53 (or a string of
-digits) is rounded to the nearest float in one step, as the GPU engine does,
-not through a double first.
+- The arrays and scalars passed to `run` (and to `array`, `set` and
+`fill`) are converted as the GPU stores them, and a value that cannot be
+stored is an error on both engines, reported at the caller. `int` values
+are cut toward zero (3.7 gives 3, -0.5 gives 0) and must then fit in 32
+bits: nan, inf, and numbers beyond -2147483648 .. 2147483647 croak, with the
+message of [CUDA::DriverAPI](https://metacpan.org/pod/CUDA%3A%3ADriverAPI) (for example `Invalid i32 element [1]: 3000000000
+(outside -2147483648..2147483647)`; a scalar says `value`, and an argument is
+named). `float` and `double` values must be numbers: text that is not one
+(`abc`, `12x`, an empty string) croaks too, and `float` values are rounded
+to single precision. Only undef still counts as 0, in arrays and scalars. An
+integer beyond 2\*\*53 (or a string of digits) is rounded to the nearest float
+in one step, as the GPU engine does, not through a double first.
 - The GPU engine indexes arrays with 32-bit integers, so an array (or device
 array) with more than 2147483647 elements is refused with an error; the perl
 engine has no such limit.
@@ -684,9 +691,9 @@ Others:
 Perl 5.40 or later. The GPU engine needs [CUDA::DriverAPI](https://metacpan.org/pod/CUDA%3A%3ADriverAPI) with NVRTC (CUDA
 12.0 or later) and an NVIDIA GPU; without them, kernels run on the perl
 engine (`engine => 'gpu'` croaks with the reason). CUDA::DriverAPI
-v0.0.1 or later is required for the GPU engine (its object API,
-`CUDA::DriverAPI->device`);
-older development versions are reported as such. [PDL](https://metacpan.org/pod/PDL) is optional.
+v0.1.0 or later is required for the GPU engine (its object API,
+`CUDA::DriverAPI->device`, and the strict check of the values it is given);
+older versions are reported as such. [PDL](https://metacpan.org/pod/PDL) is optional.
 
 The perl engine needs a perl with 64-bit integers (`perl -V:ivsize` gives 8;
 PerCUDA dies when loaded on any other perl). Its exact match with the GPU also

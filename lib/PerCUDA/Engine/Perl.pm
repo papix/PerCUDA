@@ -9,7 +9,7 @@ use Storable     ();
 use Scalar::Util qw(refaddr);
 use PerCUDA::Array;
 use PerCUDA::CodeGen::Perl;
-use PerCUDA::Data qw(zeros copy_array convert_array is_ndarray store_ndarray);
+use PerCUDA::Data qw(zeros copy_array convert_array scalar_value check_value int_ndarray is_ndarray store_ndarray);
 use PerCUDA::Math;
 use PerCUDA::Reduce;
 
@@ -51,6 +51,7 @@ sub make_array ($self, $data, $dims, $rank, $type) {
 # arrays, $stored, which kernels of any mode share), with its shape checked as
 # the GPU engine does. $what names the data in an error.
 sub _converted ($self, $data, $rank, $type, $what, $stored = 0) {
+    $data = int_ndarray($data) if $type eq 'i' && is_ndarray($data);    # PDL's own conversion, as on the GPU engine
     my $nested = is_ndarray($data) ? $data->unpdl : $data;
     $type = 'd' if $type eq 'f' && !$stored && ($self->{mode} // 'compat') eq 'fast';
     return PerCUDA::Engine::attempt($what, sub { convert_array($nested, $rank, $type) });
@@ -71,7 +72,10 @@ sub array_get ($self, $array, $into) {
 }
 
 sub array_fill ($self, $array, $value) {
-    my ($converted) = @{ $self->_converted([$value], 1, $array->{type}, 'fill value', 1) };
+    my $checked = PerCUDA::Engine::guard(    # reported as on the GPU engine
+        sub { $array->{type} eq 'i' ? scalar_value('i', $value) : check_value($array->{type}, $value) }
+    );
+    my ($converted) = @{ $self->_converted([$checked], 1, $array->{type}, 'fill value', 1) };
     my sub filled ($dims) {
         return [ ($converted) x $dims->[0] ] if @$dims == 1;
         my @inner = @{$dims}[ 1 .. $#$dims ];
@@ -104,7 +108,7 @@ sub run ($self, @values) {
     my @call   = @values;
     for my $i (sort { $a <=> $b } keys %{ $layout->{arrays} }) {
         my $arg = $self->{args}[$i];
-        my ($dims, $empty, $ndarray) = @{ $layout->{arrays}{$i} }{qw(dims empty ndarray)};
+        my ($dims, $empty) = @{ $layout->{arrays}{$i} }{qw(dims empty)};
 
         # A device array holds a nested array already converted to its type,
         # used in place.
@@ -118,8 +122,9 @@ sub run ($self, @values) {
         my $overwritten = $arg->{covered} && "@$dims" eq "@{ $layout->{grid} }";
 
         # The generated code indexes nested arrays, so an ndarray is unpacked
-        # into one (a copy). This is slow, but only on the perl engine.
-        my $value = $ndarray && !$empty && !$overwritten ? $values[$i]->unpdl : $values[$i];
+        # into one (a copy) by _converted, after PDL's own conversion to the
+        # argument's type. This is slow, but only on the perl engine.
+        my $value = $values[$i];
 
         # The GPU sees the values as converted to the declared type, in a
         # buffer of its own for every argument: so does the kernel here. The

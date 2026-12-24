@@ -116,16 +116,15 @@ for my $engine (both_engines()) {
     };
 
     subtest "$engine: doubles are numbers" => sub {
-        local $SIG{__WARN__} = sub { };    # the driver warns about text that is not a number
         my $r = PerCUDA->new(
             engine   => $engine,
             source   => $copy1,
             argument => [ a => 'double', b => 'double' ],
             returns  => [ 'a', 'b' ]
         );
-        my @text = ('1.50', 'abc', undef, '12x', ' 7', '0x10', '1e3', '9007199254740993');
+        my @text = ('1.50', undef, ' 7', '1e3', '9007199254740993', '-0.25');
         my ($ra, $rb) = $r->run([@text], [ (0) x @text ]);
-        my @want = num(1.5, 0, 0, 12, 7, 0, 1000, 9007199254740992);
+        my @want = num(1.5, 0, 7, 1000, 9007199254740992, -0.25);
         is [ num(@$ra) ], \@want, 'the input is read as numbers (and returned as such)';
         is [ num(@$rb) ], \@want, 'and copied as numbers';
         ok !(grep { B::svref_2object(\$_)->FLAGS & B::SVp_POK } @$rb), 'the copy holds numbers, not strings';
@@ -139,6 +138,20 @@ for my $engine (both_engines()) {
 
         my $ones = $pc->array([ '7', undef ], type => 'double');
         is [ num(@{ $ones->get }) ], [ 7, 0 ], 'undef is 0';
+
+        # text that is not a number is refused, as the driver does
+        for my $bad ('abc', '12x', '0x10', '') {
+            my $message =
+                qr/\APerCUDA: argument 'a': Invalid f64 element \[1\]: \Q$bad\E \(not a number\) at \Q${\__FILE__}/;
+            like dies { $r->run([ 1, $bad ], [ 0, 0 ]) }, $message, "run refuses '$bad'";
+            like dies { $pc->array([ 1, $bad ], type => 'double') },
+                qr/\APerCUDA: array data: Invalid f64 element \[1\]: \Q$bad\E \(not a number\) at \Q${\__FILE__}/,
+                "array() refuses '$bad'";
+            like dies { $ones->set([ 1, $bad ]) }, qr/\APerCUDA: set data: Invalid f64 element \[1\]/,
+                "set() refuses '$bad'";
+        }
+        like dies { $pc->array([ [ 1, 2 ], [ 3, 'x' ] ], type => 'float') },
+            qr/Invalid f32 element \[1\]\[1\]: x \(not a number\)/, 'the path of a nested element';
     };
 
     for my $mode ('compat', 'fast') {

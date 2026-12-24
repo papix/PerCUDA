@@ -5,7 +5,7 @@ use Carp         ();
 use Scalar::Util qw(blessed refaddr);
 use PerCUDA::Array;
 use PerCUDA::CodeGen::CUDA;
-use PerCUDA::Data qw(int32 ndarray_has_type is_ndarray int_ndarray store_ndarray driver_ndarray);
+use PerCUDA::Data qw(scalar_value check_value ndarray_has_type is_ndarray int_ndarray store_ndarray driver_ndarray);
 use PerCUDA::Compiler;
 use PerCUDA::Reduce;
 
@@ -13,6 +13,9 @@ use PerCUDA::Reduce;
 # compiled with NVRTC (cached on disk), arrays are converted and copied to
 # reused device buffers by CUDA::DriverAPI, scalars are passed by value, and
 # the returned arrays are copied back into the caller's arrays.
+
+# The first CUDA::DriverAPI with the strict element rule and write_array's truncate
+my $MIN_DRIVER = 'v0.1.0';
 
 my %TYPE  = (i => 'i32', f => 'f32', d => 'f64');
 my %SIZE  = (i => 4,     f => 4,     d => 8);
@@ -67,6 +70,9 @@ sub context_available ($class, $device = 0) {
         require CUDA::DriverAPI;
         die "this CUDA::DriverAPI ($CUDA::DriverAPI::VERSION) is older than its object API; update it\n"
             unless CUDA::DriverAPI->can('device');
+        die "PerCUDA needs CUDA::DriverAPI $MIN_DRIVER or later (this is $CUDA::DriverAPI::VERSION), which wraps\n"
+            . "values that do not fit instead of refusing them; update it\n"
+            unless eval { CUDA::DriverAPI->VERSION($MIN_DRIVER); 1 };
         CUDA::DriverAPI->device($device);
     } // do {
         my $err     = $@;
@@ -123,14 +129,16 @@ sub _buffer ($self, $i, $size) {
 
 # Copies a nested array or ndarray to the start of $buffer as $type. The
 # driver checks the shape of a nested array; its message is reported like the
-# perl engine's, naming $what. An ndarray is copied as is, so a floating point
-# one for an int is converted first, to the low 32 bits the driver (and the
-# perl engine) store for nested arrays, instead of its C cast; a type the
-# driver has no element type for (long double) is converted to double first.
+# perl engine's, naming $what. Fractions are cut toward zero (truncate), and
+# any other value an int cannot hold is an error. An ndarray is copied as is,
+# except that one of another type for an int is converted to long by PDL
+# first, as on the perl engine; a type the driver has no element type for
+# (long double) is converted to double first.
 sub _upload ($self, $buffer, $data, $type, $rank, $what) {
     $data = driver_ndarray($data) if is_ndarray($data);
-    $data = int_ndarray($data)    if $type eq 'i' && is_ndarray($data) && $data->type =~ /\A(?:float|double)\z/;
-    PerCUDA::Engine::attempt($what, sub { $buffer->write_array($data, type => $TYPE{$type}, rank => $rank) });
+    $data = int_ndarray($data)    if $type eq 'i' && is_ndarray($data);
+    PerCUDA::Engine::attempt($what,
+        sub { $buffer->write_array($data, type => $TYPE{$type}, rank => $rank, truncate => 1) });
     return;
 }
 
@@ -263,12 +271,12 @@ sub array_fill ($self, $array, $value) {
 }
 
 sub _array_fill ($self, $array, $value) {
+    $value = $array->{type} eq 'i' ? scalar_value('i', $value) : check_value($array->{type}, $value);
     my $n = 1;
     $n *= $_ for @{ $array->{dims} };
     return unless $n;
     my $buffer = $array->{buffer};
-    return $buffer->fill($array->{type} eq 'i' ? int32($value) : $value, type => $TYPE{ $array->{type} })
-        if $array->{type} ne 'd';
+    return $buffer->fill($value, type => $TYPE{ $array->{type} }) if $array->{type} ne 'd';
 
     # The driver fills at most 4-byte patterns: write one double, then
     # double the filled part with copies on the device.
@@ -424,11 +432,9 @@ sub _run ($self, @values) {
 }
 
 # Scalar arguments convert as array elements do, and as the perl engine
-# converts them: ints to their low 32 bits, other values to numbers (undef and
-# strings that are not numbers to 0).
-sub _scalar_arg ($type, $value) {
-    no warnings qw(uninitialized numeric);
-    return $type eq 'i' ? (int32($value))[0] : 0 + $value;
-}
+# converts them (see PerCUDA::Data::scalar_value): undef is 0, an int is cut
+# toward zero and must fit in 32 bits, and a value that is not a number is an
+# error, reported at the caller of run.
+sub _scalar_arg ($type, $value) { return scalar_value($type, $value) }
 
 1;

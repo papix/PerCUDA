@@ -43,7 +43,7 @@ sub generate ($self) {
     # scalars convert as the GPU engine passes them (see Engine::GPU::_scalar_arg)
     for my $arg (grep { $_->{kind} eq 'scalar' } @{ $an->args }) {
         my $value = "\$p_$arg->{name}";
-        $value = $arg->{type} eq 'i' ? "(PerCUDA::Data::int32($value))[0]" : "(0 + $value)";
+        $value = "PerCUDA::Data::scalar_value('$arg->{type}', $value)";
         $value = "PerCUDA::Data::float32($value)" if $arg->{type} eq 'f' && $self->{exact};
         $out .= "    my \$v_$arg->{name} = $value;\n";
     }

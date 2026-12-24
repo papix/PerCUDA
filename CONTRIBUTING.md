@@ -4,7 +4,7 @@
 
 - Perl 5.40 or later (CI covers 5.40, 5.42 and 5.44).
 - For the GPU engine: [CUDA::DriverAPI](https://metacpan.org/pod/CUDA::DriverAPI)
-  v0.0.1 or later with NVRTC (`cpanm CUDA::DriverAPI`, with `CUDA_HOME`
+  v0.1.0 or later with NVRTC (`cpanm CUDA::DriverAPI`, with `CUDA_HOME`
   pointing at the CUDA toolkit), and an NVIDIA GPU. Without them, everything
   runs on the perl engine and the GPU tests skip.
 - Dependencies, including the author tools and the optional PDL (needed for

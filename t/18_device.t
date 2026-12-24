@@ -7,6 +7,9 @@ use PerCUDA    qw(configure synchronize);
 
 my $NAN = 9**9**9 / 9**9**9;
 
+# The message of an error without the "at FILE line N" of the caller (empty when it is elsewhere or there was none)
+sub at_caller ($error, $file) { return ($error // '') =~ /\A(.*?)$file/s ? $1 : '(no error at the caller)' }
+
 sub scale : GPU ($u, $v, $k) { my ($i, $j) = thread_index(); $v->[$i][$j] = $u->[$i][$j] * $k }
 
 # The contents of device arrays after set, fill, copy_from and clone, per
@@ -50,14 +53,50 @@ for my $engine (both_engines()) {
         is $int->fill(2.7)->get,                              [ [ 2,  2, 2 ], [ 2, 2, 2 ] ], 'int fill truncates';
         is $int->set([ [ 1.9, -1.9, 0 ], [ 7, 8, 9 ] ])->get, [ [ 1, -1, 0 ], [ 7, 8, 9 ] ], 'int set truncates';
 
-        # out of the 32-bit range, as the GPU stores ints: the low 32 bits,
-        # nan and -inf as 0, inf as -1
+        # the whole 32-bit range is fine, with the fraction cut toward zero
         my $inf = 9**9**9;
-        is $int->set([ [ 1e10, -1e10, 2147483648 ], [ $inf, -$inf, $NAN ] ])->get,
-            [ [ 1410065408, -1410065408, -2147483648 ], [ -1, 0, 0 ] ], 'int set wraps at 32 bits';
-        is [ map { $int->fill($_)->get->[0][0] } 1e10, 1e19, $inf, -$inf, $NAN ], [ 1410065408, -1981284352, -1, 0, 0 ],
-            'int fill wraps at 32 bits';
-        is $pc->array([ 1e10, 3 ], type => 'int')->get, [ 1410065408, 3 ], 'array() wraps ints at 32 bits';
+        is $int->set([ [ 2147483647.9, -2147483648.9, 0.5 ], [ 1e9, -1e9, -0.5 ] ])->get,
+            [ [ 2147483647, -2147483648, 0 ], [ 1000000000, -1000000000, 0 ] ], 'int set takes the 32-bit range';
+        is [ map { $int->fill($_)->get->[0][0] } 2147483647.9, -2147483648.9, -0.5, '7.9' ],
+            [ 2147483647, -2147483648, 0, 7 ],
+            'int fill takes the 32-bit range';
+        is $pc->array([ 3.7, '4.9', undef ], type => 'int')->get, [ 3, 4, 0 ], 'array() cuts fractions, undef is 0';
+
+        # anything else is an error with the driver's message, at the caller, and changes nothing
+        my $file = qr/ at \Q${\__FILE__}/;
+        my $keep = $int->get;
+        for my $case (
+            [  1e10,       'outside -2147483648..2147483647' ],
+            [ -2147483649, 'outside -2147483648..2147483647' ],
+            [ 2**64,       'outside -2147483648..2147483647' ],
+            [ $inf,        'not an integer' ],
+            [ -$inf,       'not an integer' ],
+            [ $NAN,        'not an integer' ],
+            [ 'abc',       'not a number' ],
+            [ '12abc',     'not a number' ]
+            )
+        {
+            my ($v, $why) = @$case;
+            my @got = map { at_caller($_, $file) }
+                (dies { $pc->array([ 1, $v ], type => 'int') }, dies { $int->set([ [ 1, $v, 3 ], [ 4, 5, 6 ] ]) },);
+            is \@got,
+                [
+                "PerCUDA: array data: Invalid i32 element [1]: $v ($why)",
+                "PerCUDA: set data: Invalid i32 element [0][1]: $v ($why)"
+                ],
+                "array() and set() refuse $v";
+            next if $v eq 'abc' || $v eq '12abc';    # fill has its own message for text
+            is [ at_caller(dies { $int->fill($v) }, $file) ], ["PerCUDA: Invalid i32 value: $v ($why)"],
+                "fill() refuses $v";
+            $result{$engine}{messages}{$v} = \@got;
+        }
+        is $int->get, $keep, 'nothing changed by the refused values';
+        is [ at_caller(dies { $pc->array(type => 'int', dims => [0])->fill(1e10) }, $file) ],
+            ['PerCUDA: Invalid i32 value: 10000000000 (outside -2147483648..2147483647)'],
+            'also an empty array refuses';
+        like dies { $pc->array([ 1, 'x' ], type => 'float') },
+            qr/array data: Invalid f32 element \[1\]: x \(not a number\)/,
+            'text for a float';
 
         # runs see contents set in place
         my $r = $pc->kernel(source => \&scale);
