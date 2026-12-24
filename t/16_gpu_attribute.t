@@ -107,16 +107,20 @@ sub third : GPU({ precision => 'double' }) ($a) {
     $a->[$x] = 1.0 / 3.0;
 }
 
-subtest 'review fixes' => sub {
+subtest 'two anonymous subs on one line' => sub {
     my ($one, $two) =
         (sub ($a, $b) { my $x = thread_index(); $b->[$x] = 1 }, sub ($a, $b) { my $x = thread_index(); $b->[$x] = 2 });
     like dies { PerCUDA->new(source => $two, engine => 'perl') }, qr/has 2 anonymous subs; put each kernel sub/,
         'two anonymous subs on one line are refused, not confused';
+};
 
+subtest 'the attribute of a :GPU sub wins over the context' => sub {
     my $third = PerCUDA->context(engine => 'perl', precision => 'single')->kernel(source => \&third);
     is { $third->arguments }, { a => 'double' }, 'the attribute of a :GPU sub wins over the context';
     is scalar $third->run([0]), [ 1 / 3 ], 'and computes in double precision';
+};
 
+subtest 'a named call whose first name looks like a number' => sub {
     my $inf = PerCUDA->new(
         engine => 'perl',
         source => sub ($inf, $out) { my $x = thread_index(); $out->[$x] = $inf + 1 },
@@ -124,7 +128,9 @@ subtest 'review fixes' => sub {
     );
     is scalar $inf->run(inf => 2, out => []), [ 3, 3 ], 'a named call whose first name looks like a number';
     is scalar $inf->run(2, []), [ 3, 3 ], 'and positional still works';
+};
 
+subtest 'constants of new, of the attribute and named x' => sub {
     my $merged = PerCUDA->new(source => \&with_constants, engine => 'perl', constant => { B => 3 });
     is scalar $merged->run([0]), [5], 'constants of new add to those of the attribute';
     my $named_x = PerCUDA->new(
@@ -141,6 +147,9 @@ subtest 'review fixes' => sub {
             source   => 'my $x = thread_index(); $a->[$x] = 1;'
         )
     }, qr/constant \$x cannot be declared/, 'but it cannot also be declared as the thread index';
+};
+
+subtest 'a loop bound with a float literal keeps the argument type' => sub {
     my $types = PerCUDA::Analyzer::infer_types(
         PerCUDA::Parser->new(source => 'for (my $k = 0; $k < $n * 0.5; $k++) { $a->[$x] += 1; }')->parse,
         ['n'], 'f');
@@ -273,20 +282,28 @@ sub commented : GPU (
     $out->[$x] = $in->[$x];
 }
 
-subtest 'review fixes (2)' => sub {
+subtest 'options and signatures of a :GPU sub' => sub {
     is scalar sized([]), [ 0, 1, 2 ], 'the options see the constants of the package';
     is scalar commented([ 1, 2 ], []), [ 1, 2 ], 'comments in a signature';
+};
+
+subtest 'a sub with an empty prototype is not a constant' => sub {
     like dies {
         PerCUDA->new(engine => 'perl', source => sub ($a) { my $x = thread_index(); $a->[$x] = NOT_A_CONSTANT })
     }, qr/unknown name 'NOT_A_CONSTANT'/, 'a sub with an empty prototype is not a constant';
     is $side_effects, 0, 'and is not called';
+};
+
+subtest 'options are checked' => sub {
     like dies { PerCUDA::Kernel::parse_attribute('f, { size => [ $m ] }') }, qr/cannot read the :GPU options/,
         'a variable in the options is an error';
     like dies { PerCUDA->context(engine => 'perl', precision => 'doubel') }, qr/precision must be/,
         'a context checks precision';
     like dies { PerCUDA->context(engine => 'perl', precison => 'double') }, qr/unknown option 'precison'/,
         'and its option names';
+};
 
+subtest 'context constants and argument types' => sub {
     our $K;    # a context constant, written $K in a sub
     my $pc     = PerCUDA->context(engine => 'perl', argument => [ n => 'int' ], constant => { K => 7 });
     my $uses_k = $pc->kernel(
@@ -297,6 +314,9 @@ subtest 'review fixes (2)' => sub {
     is scalar $uses_k->run([ 0, 0 ], 1), [ 8, 8 ], 'a context constant';
     my $own_k = $pc->kernel(source => sub ($out, $K) { my $x = thread_index(); $out->[$x] = $K });
     is scalar $own_k->run([0], 3), [3], 'a parameter $K does not clash with the context constant K';
+};
+
+subtest 'a 1-D array is not the grid of a 2-D kernel' => sub {
     my $outer = PerCUDA->new(
         engine => 'perl',
         source => sub ($v, $c) { my ($x, $y) = thread_index(); $c->[$x][$y] = $v->[$x] }
