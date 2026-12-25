@@ -99,7 +99,7 @@ sub FakeContext::compute_capability { return (8, 0) }
 # proof shows as a different result.
 
 # [ name, rank of the grid, source ]; the first rows are the hand-picked cases
-# of t/36_polish.t and t/38_review_engine.t (copied, not moved, while PR #15 is open)
+# of t/44_engine_details.t and t/38_engine_checks.t
 my @TABLE = (
     [ 'previous element',      1, 'my $i = thread_index(); $o->[$i] = $o->[$i-1] + 1 if $i > 0;' ],
     [ 'previous row',          2, 'my ($i, $j) = thread_index(); $o->[$i][$j] = $o->[$i-1][$j] + 1 if $i > 0;' ],
