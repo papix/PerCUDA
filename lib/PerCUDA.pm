@@ -12,7 +12,7 @@ use PerCUDA::CodeGen::Perl;
 use PerCUDA::Engine::Perl;
 use PerCUDA::Engine::GPU;
 
-our $VERSION = "v0.0.1";
+our $VERSION = "v0.0.2";
 
 # Errors raised inside the engines point at the caller of run, not at PerCUDA.
 our @CARP_NOT = qw(PerCUDA::Engine PerCUDA::Kernel PerCUDA::Context);

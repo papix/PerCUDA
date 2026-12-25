@@ -2,6 +2,8 @@ Revision history for Perl extension PerCUDA
 
 {{$NEXT}}
 
+v0.0.2 2026-12-25T01:12:43Z
+
 v0.0.1 2026-12-24T22:52:01Z
 
     - First release to CPAN: a rebuild of the 2013 prototype for Perl 5.40
