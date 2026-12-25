@@ -40,7 +40,7 @@ subtest 'an array stored at the thread index must cover the grid' => sub {
             my $err = dies { $r->run([ [ 1, 2, 3 ], [ 4, 5, 6 ] ], $o) };
             like $err, qr/\APerCUDA: array 'o' has \d+ elements along dimension \d .* grid \(2 x 3\)/,
                 "$engine: too small";
-            like $err, qr/ at \S*38_review_engine\.t line \d+/, "$engine: points at the caller";
+            like $err, qr/ at \S*38_engine_checks\.t line \d+/, "$engine: points at the caller";
         }
         is $r->run([ [ 1, 2 ], [ 3, 4 ] ], []), [ [ 2, 3 ], [ 4, 5 ] ], "$engine: an empty output is sized to the grid";
         my $big = $r->run([ [ 1, 2 ], [ 3, 4 ] ], [ [ 0, 0, 7 ], [ 0, 0, 7 ], [ 0, 0, 7 ] ]);
@@ -155,7 +155,7 @@ subtest 'the no usable GPU error does not name where perl died' => sub {
     my $err = dies { PerCUDA->new(source => \&k, engine => 'gpu', device => 99) };
     like $err,   qr/\APerCUDA: no usable GPU \(device 99\): \S/, 'the error';
     unlike $err, qr/GPU\.pm line \d+/,                           'without the location inside PerCUDA';
-    like $err,   qr/ at \S*38_review_engine\.t line \d+/,        'it points at the caller';
+    like $err,   qr/ at \S*38_engine_checks\.t line \d+/,        'it points at the caller';
 };
 
 subtest 'the GPU engine rejects arrays its 32-bit indices cannot address' => sub {
